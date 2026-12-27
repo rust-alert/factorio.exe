@@ -1,79 +1,77 @@
-//! 从安装根解析并惰性加载 PNG。
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use fa_types::resolve_mod_path;
 use spark_renderer::{DrawList, TextureId};
 
-/// 已解析的图标条目。
-#[derive(Debug, Clone)]
-pub struct IconEntry {
-    pub type_name: String,
-    pub name: String,
-    pub path: PathBuf,
-}
-
-/// 运行时贴图缓存。
-#[derive(Debug, Default)]
+/// 按文件路径缓存已上传 GPU 纹理及其像素尺寸（负缓存避免重复读缺失文件）。
+#[derive(Default)]
 pub struct TextureCache {
-    by_path: HashMap<PathBuf, TextureId>,
+    by_path: HashMap<PathBuf, Option<(TextureId, u32, u32)>>,
 }
 
 impl TextureCache {
-    pub fn get_or_upload(&mut self, draw: &mut DrawList, path: &Path) -> Option<TextureId> {
-        if let Some(id) = self.by_path.get(path) {
-            return Some(*id);
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 上传并返回 `(TextureId, width_px, height_px)`；失败返回 `None`。
+    pub fn get_or_upload(
+        &mut self,
+        draw: &mut DrawList,
+        path: &Path,
+    ) -> Option<(TextureId, u32, u32)> {
+        if let Some(cached) = self.by_path.get(path) {
+            return *cached;
         }
-        let bytes = std::fs::read(path).ok()?;
-        let (w, h, rgba) = spark_png::decode_rgba8(&bytes).ok()?;
-        let id = draw.create_texture(w, h, rgba).ok()?;
-        self.by_path.insert(path.to_path_buf(), id);
-        Some(id)
+        let decoded = std::fs::read(path)
+            .ok()
+            .and_then(|bytes| spark_png::decode_rgba8(&bytes).ok());
+        let entry = decoded.and_then(|(w, h, rgba)| {
+            draw.create_texture(w, h, rgba).ok().map(|tex| (tex, w, h))
+        });
+        self.by_path.insert(path.to_path_buf(), entry);
+        entry
     }
 }
 
-/// 把原型图标字段解析为磁盘路径（文件必须存在）。
-pub fn resolve_icon(install_root: &Path, mod_path: &str) -> Option<PathBuf> {
-    let p = resolve_mod_path(install_root, mod_path)?;
-    if p.is_file() {
-        Some(p)
-    } else {
-        None
-    }
+/// 解析物品或原型图标路径（`icon` 或 `icons[0].icon`）。
+pub fn resolve_icon(install_root: &Path, icon_ref: &str) -> Option<PathBuf> {
+    let path = resolve_mod_path(install_root, icon_ref)?;
+    path.is_file().then_some(path)
 }
 
-/// 从注册表采样可加载的图标。
-pub fn collect_proof_icons(
-    install_root: &Path,
-    registry: &fa_types::PrototypeRegistry,
-    limit: usize,
-) -> Vec<IconEntry> {
-    let samples = registry.sample_icons(
-        &[
-            "item",
-            "fluid",
-            "recipe",
-            "assembling-machine",
-            "transport-belt",
-            "inserter",
-            "container",
-            "furnace",
-            "lab",
-            "technology",
-        ],
-        limit * 4,
-    );
-    let mut out = Vec::new();
-    for (type_name, name, icon) in samples {
-        if let Some(path) = resolve_icon(install_root, &icon) {
-            out.push(IconEntry {
-                type_name,
-                name,
-                path,
-            });
-            if out.len() >= limit {
-                break;
+/// 从原版 `locale/<lang>/base.cfg` 读取 `[item-name]` / `[entity-name]` / `[tile-name]` 本地化名称。
+pub fn load_locale_names(install_root: &Path, lang: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let candidates = [
+        install_root.join("data").join("base").join("locale").join(lang).join("base.cfg"),
+        install_root.join("data").join("core").join("locale").join(lang).join("base.cfg"),
+    ];
+    for path in candidates {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let mut in_name_section = false;
+        for raw_line in text.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                let sec = &line[1..line.len() - 1];
+                in_name_section = matches!(
+                    sec,
+                    "item-name" | "entity-name" | "tile-name" | "recipe-name"
+                );
+                continue;
+            }
+            if !in_name_section {
+                continue;
+            }
+            if let Some((k, v)) = line.split_once('=') {
+                out.entry(k.trim().to_string())
+                    .or_insert_with(|| v.trim().to_string());
             }
         }
     }

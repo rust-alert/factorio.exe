@@ -1,231 +1,132 @@
-//! 俯视工厂最小壳：地形块网格 + 可放置实体 stub + 图标快捷栏，WASD 平移。
+//! Factorio 客户端应用层：驱动 `FactorySim` tick、摄像机输入与快捷栏放置。
+
+use std::path::PathBuf;
 
 use fa_types::PrototypeRegistry;
 use spark_ecs::World;
-use spark_engine::{AppExit, FrameSnapshot, NativeGamePlugin, RenderFrame2d, RustPhase, SparkRuntime, UiBuffer2d};
-use spark_types::{Color, Rect};
+use spark_engine::{
+    AppExit, FrameSnapshot, NativeGamePlugin, RenderFrame2d, RustPhase, SparkRuntime, UiBuffer2d,
+};
 use spark_input::{Key, MouseBtn};
 use spark_renderer::{DrawList, FrameCtx, TextureId, UiRenderBatch};
 
-use crate::assets::{IconEntry, TextureCache, collect_proof_icons, resolve_icon};
-use std::path::PathBuf;
-
-const TILE: f32 = 32.0;
-const HOTBAR_CELL: f32 = 40.0;
-
-#[derive(Debug, Clone)]
-struct WorldTile {
-    name: String,
-    color: Color,
-    tex: Option<TextureId>,
-    path: Option<PathBuf>,
-}
-
-#[derive(Debug, Clone)]
-struct PlacedEntity {
-    name: String,
-    tx: i32,
-    ty: i32,
-    path: Option<PathBuf>,
-    tex: Option<TextureId>,
-}
+use crate::assets::TextureCache;
+use crate::render::SpriteCatalog;
+use crate::sim::{Dir, FactorySim, TILE};
 
 pub struct FactorioApp {
-    install_root: PathBuf,
-    registry: PrototypeRegistry,
-    hotbar: Vec<IconEntry>,
-    textures: TextureCache,
-    hotbar_tex: Vec<Option<TextureId>>,
-    /// 简易 chunk：固定 64×64 逻辑格。
-    tiles: Vec<WorldTile>,
-    map_w: i32,
-    map_h: i32,
-    entities: Vec<PlacedEntity>,
-    selected: usize,
-    cam_x: f32,
-    cam_y: f32,
-    screen_w: f32,
-    screen_h: f32,
-    exit: bool,
-    status: String,
+    pub(crate) registry: PrototypeRegistry,
+    pub(crate) sim: FactorySim,
+    pub(crate) catalog: SpriteCatalog,
+    pub(crate) textures: TextureCache,
+    /// 快捷栏物品名（图标来源 `item.icon`）。
+    pub(crate) hotbar_items: Vec<String>,
+    /// 快捷栏物品对应的 `place_result` 实体原型名。
+    hotbar_place: Vec<String>,
+    pub(crate) hotbar_tex: Vec<Option<TextureId>>,
+    pub(crate) hotbar_icons: Vec<PathBuf>,
+    pub(crate) selected: usize,
+    pub(crate) place_dir: Dir,
+    pub(crate) cam_x: f32,
+    pub(crate) cam_y: f32,
+    pub(crate) zoom: f32,
+    pub(crate) screen_w: f32,
+    pub(crate) screen_h: f32,
+    pub(crate) mouse_pos: (f32, f32),
+    pub(crate) paused: bool,
+    pub(crate) exit: bool,
+    tick_acc: f32,
 }
 
 impl FactorioApp {
     pub fn new(install_root: PathBuf, registry: PrototypeRegistry) -> Self {
-        Self {
-            install_root,
-            registry,
-            hotbar: Vec::new(),
-            textures: TextureCache::default(),
-            hotbar_tex: Vec::new(),
-            tiles: Vec::new(),
-            map_w: 64,
-            map_h: 64,
-            entities: Vec::new(),
-            selected: 0,
-            cam_x: 0.0,
-            cam_y: 0.0,
-            screen_w: 1280.0,
-            screen_h: 720.0,
-            exit: false,
-            status: String::new(),
-        }
-    }
+        let sim = FactorySim::new(install_root.clone(), &registry);
+        let catalog = SpriteCatalog::build(&install_root, &registry);
 
-    /// 采样图标与地形，进入可交互证明场景。
-    pub fn boot_proof_scene(&mut self) {
-        self.hotbar = collect_proof_icons(&self.install_root, &self.registry, 10);
-        self.hotbar_tex = vec![None; self.hotbar.len()];
-        self.build_tile_map();
-        self.seed_entities();
-        self.status = format!(
-            "原型 {}｜item {}｜recipe {}｜tile {}｜地图 {}×{}｜实体 {}",
-            self.registry.total_count(),
-            self.registry.count_type("item"),
-            self.registry.count_type("recipe"),
-            self.registry.count_type("tile"),
-            self.map_w,
-            self.map_h,
-            self.entities.len()
-        );
-        tracing::info!(%self.status, "证明场景就绪");
-    }
-
-    fn build_tile_map(&mut self) {
-        self.tiles.clear();
-        let grass = self
-            .registry
-            .get("tile", "grass-1")
-            .or_else(|| self.registry.get("tile", "grass"))
-            .or_else(|| {
-                self.registry
-                    .by_type
-                    .get("tile")
-                    .and_then(|m| m.values().next())
-            });
-        let (name, path, color) = if let Some(proto) = grass {
-            let icon = proto.first_icon().unwrap_or("");
-            let path = resolve_icon(&self.install_root, icon);
-            (
-                proto.name.clone(),
-                path,
-                Color::rgb(0.28, 0.42, 0.22),
-            )
-        } else {
-            ("void".into(), None, Color::rgb(0.18, 0.2, 0.22))
-        };
-        let n = (self.map_w * self.map_h) as usize;
-        self.tiles = Vec::with_capacity(n);
-        for y in 0..self.map_h {
-            for x in 0..self.map_w {
-                let mut color = color;
-                if (x + y) % 2 == 0 {
-                    color = Color::rgb(0.26, 0.4, 0.2);
-                }
-                self.tiles.push(WorldTile {
-                    name: name.clone(),
-                    color,
-                    tex: None,
-                    path: path.clone(),
-                });
-            }
-        }
-    }
-
-    fn seed_entities(&mut self) {
-        self.entities.clear();
+        // 只放真实存在 `place_result` 的可建造物品，不用 technology/fluid 凑图标。
         let candidates = [
-            ("assembling-machine", "assembling-machine-1"),
-            ("transport-belt", "transport-belt"),
-            ("inserter", "inserter"),
-            ("container", "iron-chest"),
-            ("furnace", "stone-furnace"),
-            ("lab", "lab"),
+            "transport-belt",
+            "fast-transport-belt",
+            "inserter",
+            "stone-furnace",
+            "assembling-machine-1",
+            "iron-chest",
+            "electric-mining-drill",
+            "lab",
+            "small-electric-pole",
         ];
-        let mut placed = 0i32;
-        for (ty, name) in candidates {
-            let proto = self
-                .registry
-                .get(ty, name)
-                .or_else(|| {
-                    self.registry
-                        .by_type
-                        .values()
-                        .find_map(|m| m.get(name))
-                });
-            let Some(proto) = proto else {
+        let mut hotbar_items = Vec::new();
+        let mut hotbar_place = Vec::new();
+        for item_name in candidates {
+            let Some(item_proto) = registry.get("item", item_name) else {
                 continue;
             };
-            let path = proto
-                .first_icon()
-                .and_then(|i| resolve_icon(&self.install_root, i));
-            self.entities.push(PlacedEntity {
-                name: proto.name.clone(),
-                tx: 8 + placed * 3,
-                ty: 8,
-                path,
-                tex: None,
-            });
-            placed += 1;
+            let place_result = item_proto
+                .raw
+                .get("place_result")
+                .and_then(|v| v.as_str())
+                .unwrap_or(item_name);
+            if sim.footprint_size(place_result) != (0, 0)
+                && catalog.entries.contains_key(place_result)
+            {
+                hotbar_items.push(item_name.to_string());
+                hotbar_place.push(place_result.to_string());
+            }
+        }
+
+        Self {
+            registry,
+            sim,
+            catalog,
+            textures: TextureCache::new(),
+            hotbar_items,
+            hotbar_place,
+            hotbar_tex: Vec::new(),
+            hotbar_icons: Vec::new(),
+            selected: 0,
+            place_dir: Dir::East,
+            cam_x: 3.0 * TILE,
+            cam_y: 1.8 * TILE,
+            zoom: 1.0,
+            screen_w: 1280.0,
+            screen_h: 720.0,
+            mouse_pos: (640.0, 360.0),
+            paused: false,
+            exit: false,
+            tick_acc: 0.0,
         }
     }
 
-    fn tile_index(&self, tx: i32, ty: i32) -> Option<usize> {
-        if tx < 0 || ty < 0 || tx >= self.map_w || ty >= self.map_h {
-            return None;
-        }
-        Some((ty * self.map_w + tx) as usize)
+    /// 构建真实原型工厂场景（取代旧的证明图标假壳）。
+    pub fn boot_world_scene(&mut self) {
+        self.sim.build_starter_world();
     }
 
-    fn try_place_at_cursor(&mut self, sx: f32, sy: f32) {
-        if self.hotbar.is_empty() {
-            return;
-        }
-        let world_x = sx + self.cam_x;
-        let world_y = sy + self.cam_y - 48.0;
-        let tx = (world_x / TILE).floor() as i32;
-        let ty = (world_y / TILE).floor() as i32;
-        if self.tile_index(tx, ty).is_none() {
-            return;
-        }
-        let entry = &self.hotbar[self.selected.min(self.hotbar.len() - 1)];
-        // 同格覆盖
-        self.entities.retain(|e| !(e.tx == tx && e.ty == ty));
-        self.entities.push(PlacedEntity {
-            name: entry.name.clone(),
-            tx,
-            ty,
-            path: Some(entry.path.clone()),
-            tex: None,
-        });
-        self.status = format!(
-            "放置 {} @ ({}, {})｜实体 {}｜{}",
-            entry.name,
-            tx,
-            ty,
-            self.entities.len(),
-            self.registry.total_count()
-        );
-    }
-}
-
-impl FactorioApp {
     fn update_frame(&mut self, frame: &FrameCtx<'_>) {
         self.screen_w = frame.screen_w;
         self.screen_h = frame.screen_h;
-        let speed = 320.0 * frame.dt;
+        self.mouse_pos = frame.input.mouse_pos();
+
+        let pan_speed = 540.0 * frame.dt / self.zoom;
         if frame.input.key_down(Key::A) || frame.input.key_down(Key::Left) {
-            self.cam_x -= speed;
+            self.cam_x -= pan_speed;
         }
         if frame.input.key_down(Key::D) || frame.input.key_down(Key::Right) {
-            self.cam_x += speed;
+            self.cam_x += pan_speed;
         }
         if frame.input.key_down(Key::W) || frame.input.key_down(Key::Up) {
-            self.cam_y -= speed;
+            self.cam_y -= pan_speed;
         }
         if frame.input.key_down(Key::S) || frame.input.key_down(Key::Down) {
-            self.cam_y += speed;
+            self.cam_y += pan_speed;
         }
+
+        let wheel = frame.input.wheel();
+        if wheel.abs() > 1e-4 {
+            let factor = (1.0 + (wheel * 0.1).clamp(-0.25, 0.25)).max(0.5);
+            self.zoom = (self.zoom * factor).clamp(0.55, 2.2);
+        }
+
         for (i, key) in [
             Key::Digit1,
             Key::Digit2,
@@ -236,138 +137,51 @@ impl FactorioApp {
             Key::Digit7,
             Key::Digit8,
             Key::Digit9,
-            Key::Digit0,
         ]
         .into_iter()
         .enumerate()
         {
-            if frame.input.key_pressed(key) && i < self.hotbar.len() {
+            if frame.input.key_pressed(key) && i < self.hotbar_items.len() {
                 self.selected = i;
             }
         }
-        if frame.input.mouse_pressed(MouseBtn::Left) {
-            let (mx, my) = frame.input.mouse_pos();
-            self.try_place_at_cursor(mx, my);
+        if frame.input.key_pressed(Key::R) {
+            self.place_dir = self.place_dir.cw();
+        }
+        if frame.input.key_pressed(Key::Q) {
+            self.cam_x = 3.0 * TILE;
+            self.cam_y = 1.8 * TILE;
+            self.zoom = 1.0;
+        }
+        if frame.input.key_pressed(Key::Space) {
+            self.paused = !self.paused;
         }
         if frame.input.key_pressed(Key::Escape) {
             self.exit = true;
         }
-    }
 
-    fn draw_world(&mut self, draw: &mut DrawList) {
-        draw.begin_world();
-        draw.fill_rect(
-            Rect::new(0.0, 0.0, self.screen_w, self.screen_h),
-            Color::rgb(0.08, 0.09, 0.11),
-        );
-
-        // 地形
-        let x0 = (self.cam_x / TILE).floor() as i32 - 1;
-        let y0 = (self.cam_y / TILE).floor() as i32 - 1;
-        let x1 = ((self.cam_x + self.screen_w) / TILE).ceil() as i32 + 1;
-        let y1 = ((self.cam_y + self.screen_h) / TILE).ceil() as i32 + 1;
-        for ty in y0..y1 {
-            for tx in x0..x1 {
-                let Some(idx) = self.tile_index(tx, ty) else {
-                    continue;
-                };
-                let tile = &mut self.tiles[idx];
-                let x = tx as f32 * TILE - self.cam_x;
-                let y = ty as f32 * TILE - self.cam_y + 48.0;
-                if tile.tex.is_none() {
-                    if let Some(path) = &tile.path {
-                        tile.tex = self.textures.get_or_upload(draw, path);
-                    }
-                }
-                if let Some(tex) = tile.tex {
-                    draw.tex_rect(
-                        tex,
-                        Rect::new(x, y, TILE, TILE),
-                        Rect::new(0.0, 0.0, 1.0, 1.0),
-                        Color::rgb(1.0, 1.0, 1.0),
-                    );
-                } else {
-                    draw.fill_rect(Rect::new(x, y, TILE, TILE), tile.color);
-                }
+        let (mx, my) = self.mouse_pos;
+        let (htx, hty) = self.screen_to_world_tile(mx, my);
+        if let Some(place_name) = self.hotbar_place.get(self.selected).cloned() {
+            let is_belt = self.sim.belt_speed_for(&place_name) > 0.0;
+            let trigger = frame.input.mouse_pressed(MouseBtn::Left)
+                || (is_belt && frame.input.mouse_down(MouseBtn::Left));
+            if trigger {
+                self.sim.place_at_tile(&place_name, htx, hty, self.place_dir);
             }
         }
-
-        // 实体 stub
-        for ent in &mut self.entities {
-            let x = ent.tx as f32 * TILE - self.cam_x;
-            let y = ent.ty as f32 * TILE - self.cam_y + 48.0;
-            if ent.tex.is_none() {
-                if let Some(path) = &ent.path {
-                    ent.tex = self.textures.get_or_upload(draw, path);
-                }
-            }
-            if let Some(tex) = ent.tex {
-                draw.tex_rect(
-                    tex,
-                    Rect::new(x, y, TILE * 2.0, TILE * 2.0),
-                    Rect::new(0.0, 0.0, 1.0, 1.0),
-                    Color::rgb(1.0, 1.0, 1.0),
-                );
-            } else {
-                draw.fill_rect(
-                    Rect::new(x, y, TILE * 2.0, TILE * 2.0),
-                    Color::rgb(0.55, 0.55, 0.6),
-                );
-            }
-            draw.text(
-                x,
-                y + TILE * 2.0,
-                11.0,
-                Color::rgb(0.9, 0.92, 0.95),
-                &ent.name,
-            );
+        if frame.input.mouse_down(MouseBtn::Right) {
+            self.sim.remove_at_tile(htx, hty);
         }
 
-        // 快捷栏图标上传走世界 DrawList；绘制在 draw_ui。
-        for (i, entry) in self.hotbar.iter().enumerate() {
-            if self.hotbar_tex[i].is_none() {
-                self.hotbar_tex[i] = self.textures.get_or_upload(draw, &entry.path);
-            }
-        }
-    }
-
-    fn draw_ui(&mut self, ui: &mut UiRenderBatch) {
-        ui.fill_rect(
-            Rect::new(0.0, 0.0, self.screen_w, 44.0),
-            Color::rgba(0.05, 0.06, 0.08, 0.92),
-        );
-        ui.text(
-            12.0,
-            10.0,
-            16.0,
-            Color::rgb(0.95, 0.85, 0.45),
-            "Factorio (Rust rewrite) — WASD 平移，1-9 选栏，左键放置，Esc 退出",
-        );
-        ui.text(
-            12.0,
-            28.0,
-            13.0,
-            Color::rgb(0.75, 0.8, 0.85),
-            self.status.clone(),
-        );
-
-        let bar_y = self.screen_h - HOTBAR_CELL - 16.0;
-        let bar_x = 16.0;
-        for (i, _entry) in self.hotbar.iter().enumerate() {
-            let x = bar_x + i as f32 * (HOTBAR_CELL + 6.0);
-            let bg = if i == self.selected {
-                Color::rgb(0.35, 0.32, 0.18)
-            } else {
-                Color::rgb(0.14, 0.15, 0.18)
-            };
-            ui.fill_rect(Rect::new(x - 2.0, bar_y - 2.0, HOTBAR_CELL + 4.0, HOTBAR_CELL + 4.0), bg);
-            if let Some(tex) = self.hotbar_tex[i] {
-                ui.tex_rect(
-                    tex,
-                    Rect::new(x, bar_y, HOTBAR_CELL, HOTBAR_CELL),
-                    Rect::new(0.0, 0.0, 1.0, 1.0),
-                    Color::rgb(1.0, 1.0, 1.0),
-                );
+        if !self.paused {
+            self.tick_acc += frame.dt.min(0.1);
+            let step = 1.0 / 60.0;
+            let mut steps = 0;
+            while self.tick_acc >= step && steps < 4 {
+                self.sim.tick();
+                self.tick_acc -= step;
+                steps += 1;
             }
         }
     }

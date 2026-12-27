@@ -12,6 +12,9 @@ mod app;
 mod assets;
 mod export;
 mod install;
+mod render;
+mod sim;
+mod sprite;
 
 use std::path::{Path, PathBuf};
 
@@ -66,7 +69,7 @@ pub fn run_emulate(opts: EmulateOptions) -> Result<(), String> {
     );
 
     let mut app = FactorioApp::new(opts.original_path.clone(), registry);
-    app.boot_proof_scene();
+    app.boot_world_scene();
 
     let mut runtime = SparkRuntime::new();
     runtime.insert_resource(app);
