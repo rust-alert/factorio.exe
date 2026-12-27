@@ -5,14 +5,81 @@ on:
   pull_request:
 
 jobs:
-  check:
+  linux:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
         with:
           components: rustfmt, clippy
-      - name: Install Linux audio headers
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
-      - name: cargo check
-        run: cargo check --workspace
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Enable corepack
+        run: corepack enable
+      - name: Install Linux build libraries
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libx11-dev libxkbcommon-dev
+      - name: cargo check (locked, all targets)
+        run: cargo check --locked --workspace --all-targets
+      - name: cargo test (locked, data stage fixtures)
+        run: cargo test --locked -p fa-core -p fa-types
+      - name: pnpm install (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+      - name: TypeScript typecheck (host + wasm)
+        run: pnpm typecheck
+      - name: TypeScript build (host + wasm)
+        run: pnpm build
+
+  windows-x64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rustfmt, clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Enable corepack
+        run: corepack enable
+      - name: cargo metadata (locked)
+        run: cargo metadata --locked --format-version 1 --no-deps > $null
+      - name: cargo check (locked, all targets)
+        run: cargo check --locked --workspace --all-targets
+      - name: cargo test (locked, workspace; real-install test remains ignored)
+        run: cargo test --locked --workspace
+      - name: cargo build fa-napi (locked, explicit node feature)
+        run: cargo build --locked -p fa-napi --features node
+      - name: pnpm install (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+      - name: TypeScript typecheck (host + wasm)
+        run: pnpm typecheck
+      - name: TypeScript build (host + wasm)
+        run: pnpm build
+      - name: Native addon build with identity check
+        run: node scripts/build/napi.mjs
+      - name: Host tests (install rules, launcher, session state)
+        run: node --test "projects/hosts/factorio/test/*.test.mjs"
+
+  web-wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Enable corepack
+        run: corepack enable
+      - name: cargo build fa-wasm (locked)
+        run: cargo build --locked -p fa-wasm --target wasm32-unknown-unknown --release
+      - name: pnpm install (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+      - name: Build wasm platform package
+        run: pnpm --filter @game-gpt/factorio-unknown-wasm32 run build
+      - name: Copy fa_bg.wasm from cargo target dir
+        run: node projects/platforms/wasm/factorio-unknown-wasm32/scripts/copy-from-cargo.mjs
+      - name: Wasm loader tests (missing/corrupt/exports/real instantiate)
+        run: node --test "projects/platforms/wasm/factorio-unknown-wasm32/test/*.test.mjs"

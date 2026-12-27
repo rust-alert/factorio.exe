@@ -7,7 +7,8 @@
         "fmt": "node scripts/format.mjs",
         "launch": "node scripts/launch.mjs",
         "build": "pnpm --filter @game-gpt/factorio --filter @game-gpt/factorio-unknown-wasm32 build",
-        "typecheck": "pnpm --filter @game-gpt/factorio typecheck",
+        "typecheck": "pnpm --filter @game-gpt/factorio --filter @game-gpt/factorio-unknown-wasm32 typecheck",
+        "test": "node --test \"projects/hosts/factorio/test/*.test.mjs\" \"projects/platforms/wasm/factorio-unknown-wasm32/test/*.test.mjs\"",
         "napi:build": "node scripts/build/napi.mjs",
         "napi:build:release": "node scripts/build/napi.mjs --release"
     },

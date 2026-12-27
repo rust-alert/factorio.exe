@@ -33,23 +33,39 @@ pnpm launch -- --path "<Factorio 安装根>"
 
 发布构建：`pnpm launch -- --release`。
 
+只校验参数与安装根（不构建、不开窗）：`pnpm launch -- --check`。
+`--path` 缺值、重复、与 `--discover` 冲突都会在编译前失败（稳定错误码 `LAUNCH_*` / `INSTALL_*`）。
+安装校验条件与错误码见 `scripts/install-check.mjs`（与 Rust `fa_game::install`、TS `install.ts` 同一套）。
+
 环境变量：
 
 | 变量             | 含义                                 |
 |------------------|--------------------------------------|
-| `FA_CONTENT`     | 由 `emulate` 自动写入，指向 `--path` |
 | `FA_NATIVE_NODE` | 可选，强制指定 `.node` 路径          |
+
+`--path` 只作为 `emulate` 参数传递，不写入进程全局环境变量。
 
 ## 素材命令
 
 窗口以外还可以：
 
 ```bash
+factorio validate --path <Factorio 安装根>
 factorio unpack --path <Factorio 安装根> --out <仓库外目录>
 factorio extract --path <Factorio 安装根> --out <仓库外目录> [--only iron-plate]
 ```
 
 `extract` 会先用 Spark 像素图校验 PNG 可读再写出。输出目录不能在本仓库或 Factorio 安装目录内。
+
+## 测试
+
+```bash
+cargo test --locked --workspace            # 夹具数据阶段、宿主状态、安装校验单测
+cargo test --locked -p fa-core --test data_stage -- --ignored   # 真实安装专项（需 FA_TEST_INSTALL）
+node scripts/build/napi.mjs && pnpm build
+node --test projects/hosts/factorio/test   # 安装判定、启动器、会话状态
+node --test projects/platforms/wasm/factorio-unknown-wasm32/test   # Wasm 加载器（需先复制 fa_bg.wasm）
+```
 
 ## 开发构建
 
