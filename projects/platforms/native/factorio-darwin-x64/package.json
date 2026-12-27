@@ -1,0 +1,19 @@
+{
+    "name": "@game-gpt/factorio-darwin-x64",
+    "version": "0.0.0",
+    "private": true,
+    "description": "Factorio native N-API addon (darwin-x64)",
+    "license": "Apache-2.0",
+    "os": [
+        "darwin"
+    ],
+    "cpu": [
+        "x64"
+    ],
+    "main": "fa.darwin-x64.node",
+    "files": [
+        "fa.darwin-x64.node",
+        "README.md"
+    ],
+    "preferUnplugged": true
+}

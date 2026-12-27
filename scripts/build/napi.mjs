@@ -1,5 +1,5 @@
 /**
- * Build `tr-napi` and install the `.node` into `projects/platforms/native/terraria-<short>/`.
+ * Build `fa-napi` and install the `.node` into `projects/platforms/native/factorio-<short>/`.
  *
  * Usage: node scripts/build/napi.mjs [--release]
  */
@@ -82,7 +82,7 @@ const cargoArgs = [
     "--manifest-path",
     path.join(root, "Cargo.toml"),
     "-p",
-    "tr-napi",
+    "fa-napi",
     "--features",
     "node",
 ];
@@ -104,7 +104,7 @@ if (build.status !== 0) {
 }
 
 const targetDir = path.join(root, "target", profile);
-const stem = "tr_napi";
+const stem = "fa_napi";
 const candidates = [];
 if (process.platform === "win32") {
     candidates.push(`${stem}.dll`, `${stem}.node`);
@@ -156,20 +156,20 @@ const outDir = path.join(
     "projects",
     "platforms",
     "native",
-    `terraria-${plat.short}`,
+    `factorio-${plat.short}`,
 );
 mkdirSync(outDir, { recursive: true });
 
-const binaryName = `tr.${plat.triple}.node`;
+const binaryName = `fa.${plat.triple}.node`;
 const pkgJsonPath = path.join(outDir, "package.json");
 writeFileSync(
     pkgJsonPath,
     `${JSON.stringify(
         {
-            name: `@game-gpt/terraria-${plat.short}`,
+            name: `@game-gpt/factorio-${plat.short}`,
             version: "0.0.0",
             private: true,
-            description: `Terraria native N-API addon (${plat.short})`,
+            description: `Factorio native N-API addon (${plat.short})`,
             license: "Apache-2.0",
             os: plat.os,
             cpu: plat.cpu,
@@ -186,9 +186,16 @@ const readmePath = path.join(outDir, "README.md");
 if (!existsSync(readmePath)) {
     writeFileSync(
         readmePath,
-        `# \`@game-gpt/terraria-${plat.short}\`\n\n` +
+        `# \`@game-gpt/factorio-${plat.short}\`\n\n` +
             `原生 N-API 平台包。\`main\` 为 \`${binaryName}\`（由 \`node scripts/build/napi.mjs\` 写入）。\n` +
-            `元包 \`@game-gpt/terraria\` 经 optionalDependencies 加载。\n`,
+            `元包 \`@game-gpt/factorio\` 经 optionalDependencies 加载。\n`,
+    );
+} else {
+    writeFileSync(
+        readmePath,
+        `# \`@game-gpt/factorio-${plat.short}\`\n\n` +
+            `原生 N-API 平台包。\`main\` 为 \`${binaryName}\`（由 \`node scripts/build/napi.mjs\` 写入）。\n` +
+            `元包 \`@game-gpt/factorio\` 经 optionalDependencies 加载。\n`,
     );
 }
 

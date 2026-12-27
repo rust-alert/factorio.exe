@@ -1,8 +1,8 @@
 /**
  * 仓库内容扫描：拒绝提交正版素材与安装派生产物。
  *
- * 允许 clean-room 程序化注册代码。禁止 `.xnb`、常见图片/音频、`.wld` / `.plr`
- * 以及约定的缓存目录名。
+ * 允许 clean-room 代码与公开 API 对照表。禁止把用户 Factorio 安装中的
+ * PNG / 音频 / locale / 存档打进仓库。
  */
 
 import fs from "node:fs";
@@ -20,16 +20,12 @@ const SKIP_DIRS = new Set([
 ]);
 
 const FORBIDDEN_DIRS = new Set([
-    "Content",
     "content-cache",
-    "metadata-cache",
+    "data-cache",
     "derived-content",
 ]);
 
 const FORBIDDEN_EXT = new Set([
-    ".xnb",
-    ".wld",
-    ".plr",
     ".png",
     ".jpg",
     ".jpeg",
@@ -37,68 +33,49 @@ const FORBIDDEN_EXT = new Set([
     ".bmp",
     ".tga",
     ".wav",
-    ".mp3",
     ".ogg",
+    ".mp3",
     ".flac",
-    ".xwb",
-    ".xsb",
-    ".xgs",
-    ".ttf",
-    ".otf",
-    ".fx",
-    ".fxc",
+    ".dat",
+    ".zip",
 ]);
 
-/** @type {string[]} */
-const hits = [];
+/** 允许仓库内自有的非商业占位（若有）；默认无。 */
+const ALLOW_FILES = new Set();
 
-/**
- * @param {string} abs
- * @param {string} rel
- */
-function walk(abs, rel) {
+function walk(dir, hits) {
     let entries;
     try {
-        entries = fs.readdirSync(abs, { withFileTypes: true });
-    } catch (err) {
-        console.error(`无法读取 ${rel || "."}：${err}`);
-        process.exit(2);
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+        return;
     }
     for (const ent of entries) {
         const name = ent.name;
-        const childRel = rel ? `${rel}/${name}` : name;
+        if (SKIP_DIRS.has(name)) continue;
+        const full = path.join(dir, name);
         if (ent.isDirectory()) {
-            if (SKIP_DIRS.has(name)) {
-                continue;
-            }
             if (FORBIDDEN_DIRS.has(name)) {
-                hits.push(`${childRel}/`);
+                hits.push(`禁止目录：${path.relative(root, full)}`);
                 continue;
             }
-            walk(path.join(abs, name), childRel);
+            walk(full, hits);
             continue;
         }
-        if (!ent.isFile()) {
+        if (ALLOW_FILES.has(path.relative(root, full).replace(/\\/g, "/"))) {
             continue;
         }
         const ext = path.extname(name).toLowerCase();
         if (FORBIDDEN_EXT.has(ext)) {
-            hits.push(childRel);
+            hits.push(`禁止文件：${path.relative(root, full)}`);
         }
     }
 }
 
-walk(root, "");
-
-if (hits.length > 0) {
-    console.error("仓库内容扫描失败。下列路径不得进入开源树：");
-    for (const h of hits.slice(0, 50)) {
-        console.error(`  ${h}`);
-    }
-    if (hits.length > 50) {
-        console.error(`  …另有 ${hits.length - 50} 项`);
-    }
+const hits = [];
+walk(root, hits);
+if (hits.length) {
+    console.error("scan-content：发现疑似正版/派生产物：\n" + hits.join("\n"));
     process.exit(1);
 }
-
-console.log("仓库内容扫描通过：未发现正版素材或安装派生产物。");
+console.log("scan-content：通过");

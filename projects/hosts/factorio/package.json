@@ -1,0 +1,47 @@
+{
+    "name": "@game-gpt/factorio",
+    "version": "0.0.0",
+    "description": "Factorio Rust rewrite。窗口：factorio emulate。素材：unpack / extract。均需 --path 指向 Factorio 安装根。",
+    "type": "commonjs",
+    "bin": {
+        "factorio": "./dist/cli.js"
+    },
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "files": [
+        "dist",
+        "README.md"
+    ],
+    "scripts": {
+        "build": "tsc -p tsconfig.json",
+        "typecheck": "tsc -p tsconfig.json --noEmit"
+    },
+    "optionalDependencies": {
+        "@game-gpt/factorio-win32-x64": "workspace:*",
+        "@game-gpt/factorio-win32-arm64": "workspace:*",
+        "@game-gpt/factorio-darwin-x64": "workspace:*",
+        "@game-gpt/factorio-darwin-arm64": "workspace:*",
+        "@game-gpt/factorio-linux-x64": "workspace:*",
+        "@game-gpt/factorio-linux-arm64": "workspace:*",
+        "@game-gpt/factorio-unknown-wasm32": "workspace:*"
+    },
+    "devDependencies": {
+        "@types/node": "^22.10.0",
+        "typescript": "^5.7.0"
+    },
+    "engines": {
+        "node": ">=18"
+    },
+    "license": "Apache-2.0",
+    "keywords": [
+        "factorio",
+        "napi",
+        "rust"
+    ]
+}

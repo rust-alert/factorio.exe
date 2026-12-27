@@ -1,0 +1,86 @@
+//! Factorio 游戏逻辑库。
+//!
+//! **禁止** `cargo run` / 独立 `main` 启动。产品入口是 npm CLI：
+//!
+//! ```text
+//! factorio emulate --path <原版 Factorio 安装目录>
+//! factorio unpack --path <安装根> --out <目录>
+//! factorio extract --path <安装根> --out <目录>
+//! ```
+
+mod app;
+mod assets;
+mod export;
+mod install;
+
+use std::path::{Path, PathBuf};
+
+use spark_engine::run_game;
+use spark_renderer::WindowConfig;
+
+use crate::app::FactorioApp;
+pub use crate::export::{extract_content, unpack_content};
+pub use crate::install::{
+    PATH_FIELD_DOC, err_out_inside_install, validate_original_install,
+};
+
+/// `factorio emulate --path` 的运行参数。
+#[derive(Debug, Clone)]
+pub struct EmulateOptions {
+    /// 正版 Factorio 安装根目录（须含 `data/base` 与 `data/core`）。
+    pub original_path: PathBuf,
+}
+
+impl EmulateOptions {
+    pub fn new(original_path: impl Into<PathBuf>) -> Self {
+        Self {
+            original_path: original_path.into(),
+        }
+    }
+}
+
+/// 启动模拟窗口（阻塞至关闭）。
+pub fn run_emulate(opts: EmulateOptions) -> Result<(), String> {
+    validate_original_install(&opts.original_path)?;
+    // SAFETY: 仅写入内容根路径供惰性加载读取；单进程 emulate 生命周期内有效。
+    unsafe {
+        std::env::set_var("FA_CONTENT", &opts.original_path);
+    }
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .try_init()
+        .ok();
+
+    tracing::info!("{}", install::emulate_banner(&opts.original_path));
+
+    let registry = fa_core::run_data_stage(&opts.original_path).map_err(|e| e.to_string())?;
+    tracing::info!(
+        total = registry.total_count(),
+        items = registry.count_type("item"),
+        recipes = registry.count_type("recipe"),
+        tiles = registry.count_type("tile"),
+        "原型注册表就绪"
+    );
+
+    let mut host = FactorioApp::new(opts.original_path.clone(), registry);
+    host.boot_proof_scene();
+
+    run_game(
+        WindowConfig {
+            title: "Factorio (Rust rewrite)".into(),
+            width: 1280,
+            height: 720,
+            clear_color: [0.08, 0.09, 0.11, 1.0],
+        },
+        host,
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// 校验路径是否为 Factorio 安装根。
+pub fn validate_path(path: &Path) -> Result<(), String> {
+    validate_original_install(path)
+}

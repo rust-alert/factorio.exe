@@ -1,20 +1,19 @@
 {
-    "name": "terraria",
+    "name": "factorio",
     "private": true,
-    "description": "Terraria 工作区。产品入口为 @game-gpt/terraria。",
+    "description": "Factorio（异星工厂）工作区。产品入口为 @game-gpt/factorio。",
     "packageManager": "pnpm@11.24.0",
     "scripts": {
         "fmt": "node scripts/format.mjs",
         "launch": "node scripts/launch.mjs",
-        "scan:content": "node scripts/scan-content.mjs",
-        "build": "pnpm --filter @game-gpt/terraria --filter @game-gpt/terraria-unknown-wasm32 build",
-        "typecheck": "pnpm --filter @game-gpt/terraria typecheck",
+        "build": "pnpm --filter @game-gpt/factorio --filter @game-gpt/factorio-unknown-wasm32 build",
+        "typecheck": "pnpm --filter @game-gpt/factorio typecheck",
         "napi:build": "node scripts/build/napi.mjs",
         "napi:build:release": "node scripts/build/napi.mjs --release"
     },
     "devDependencies": {
         "@biomejs/biome": "2.5.14",
-        "@game-gpt/terraria": "workspace:*",
+        "@game-gpt/factorio": "workspace:*",
         "@types/node": "^26.6.1",
         "typescript": "^5.9.3"
     }

@@ -11,9 +11,9 @@ importers:
       '@biomejs/biome':
         specifier: 2.5.14
         version: 2.5.14
-      '@game-gpt/terraria':
+      '@game-gpt/factorio':
         specifier: workspace:*
-        version: link:projects/hosts/terraria
+        version: link:projects/hosts/factorio
       '@types/node':
         specifier: ^26.6.1
         version: 26.6.1
@@ -21,7 +21,7 @@ importers:
         specifier: ^5.9.3
         version: 5.9.3
 
-  projects/hosts/terraria:
+  projects/hosts/factorio:
     devDependencies:
       '@types/node':
         specifier: ^22.10.0
@@ -30,41 +30,41 @@ importers:
         specifier: ^5.7.0
         version: 5.9.3
     optionalDependencies:
-      '@game-gpt/terraria-darwin-arm64':
+      '@game-gpt/factorio-darwin-arm64':
         specifier: workspace:*
-        version: link:../../platforms/native/terraria-darwin-arm64
-      '@game-gpt/terraria-darwin-x64':
+        version: link:../../platforms/native/factorio-darwin-arm64
+      '@game-gpt/factorio-darwin-x64':
         specifier: workspace:*
-        version: link:../../platforms/native/terraria-darwin-x64
-      '@game-gpt/terraria-linux-arm64':
+        version: link:../../platforms/native/factorio-darwin-x64
+      '@game-gpt/factorio-linux-arm64':
         specifier: workspace:*
-        version: link:../../platforms/native/terraria-linux-arm64
-      '@game-gpt/terraria-linux-x64':
+        version: link:../../platforms/native/factorio-linux-arm64
+      '@game-gpt/factorio-linux-x64':
         specifier: workspace:*
-        version: link:../../platforms/native/terraria-linux-x64
-      '@game-gpt/terraria-unknown-wasm32':
+        version: link:../../platforms/native/factorio-linux-x64
+      '@game-gpt/factorio-unknown-wasm32':
         specifier: workspace:*
-        version: link:../../platforms/wasm/terraria-unknown-wasm32
-      '@game-gpt/terraria-win32-arm64':
+        version: link:../../platforms/wasm/factorio-unknown-wasm32
+      '@game-gpt/factorio-win32-arm64':
         specifier: workspace:*
-        version: link:../../platforms/native/terraria-win32-arm64
-      '@game-gpt/terraria-win32-x64':
+        version: link:../../platforms/native/factorio-win32-arm64
+      '@game-gpt/factorio-win32-x64':
         specifier: workspace:*
-        version: link:../../platforms/native/terraria-win32-x64
+        version: link:../../platforms/native/factorio-win32-x64
 
-  projects/platforms/native/terraria-darwin-arm64: {}
+  projects/platforms/native/factorio-darwin-arm64: {}
 
-  projects/platforms/native/terraria-darwin-x64: {}
+  projects/platforms/native/factorio-darwin-x64: {}
 
-  projects/platforms/native/terraria-linux-arm64: {}
+  projects/platforms/native/factorio-linux-arm64: {}
 
-  projects/platforms/native/terraria-linux-x64: {}
+  projects/platforms/native/factorio-linux-x64: {}
 
-  projects/platforms/native/terraria-win32-arm64: {}
+  projects/platforms/native/factorio-win32-arm64: {}
 
-  projects/platforms/native/terraria-win32-x64: {}
+  projects/platforms/native/factorio-win32-x64: {}
 
-  projects/platforms/wasm/terraria-unknown-wasm32:
+  projects/platforms/wasm/factorio-unknown-wasm32:
     devDependencies:
       typescript:
         specifier: ^5.7.0

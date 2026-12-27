@@ -1,0 +1,18 @@
+[package]
+name = "fa-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+readme.workspace = true
+description = "Factorio 数据阶段：Lua 原型加载与注册表"
+keywords = ["factorio", "lua", "prototype"]
+categories = ["game-development"]
+publish = false
+
+[dependencies]
+fa-types = { workspace = true }
+mlua = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }

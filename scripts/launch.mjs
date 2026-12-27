@@ -1,8 +1,8 @@
 /**
- * `pnpm launch`：编译当前 Rust 与 TypeScript，再启动本机 Terraria。
+ * `pnpm launch`：编译当前 Rust 与 TypeScript，再启动本机 Factorio。
  *
  *   pnpm launch
- *   pnpm launch -- --path <Terraria 安装根>
+ *   pnpm launch -- --path <Factorio 安装根>
  *   pnpm launch -- --release
  */
 
@@ -62,8 +62,21 @@ function parseArgs(argv) {
     return { install: install?.trim(), release };
 }
 
-function isTerrariaRoot(dir) {
-    return existsSync(path.join(dir, "Content", "Images"));
+function isFactorioRoot(dir) {
+    const dataOk =
+        existsSync(path.join(dir, "data", "base", "data.lua")) &&
+        existsSync(path.join(dir, "data", "core", "data.lua")) &&
+        existsSync(path.join(dir, "data", "base", "info.json")) &&
+        existsSync(path.join(dir, "data", "core", "info.json"));
+    if (!dataOk) {
+        return false;
+    }
+    // Windows 常见布局；其它平台可能没有同名 exe，data 齐全即可。
+    const winExe = path.join(dir, "bin", "x64", "factorio.exe");
+    if (process.platform === "win32") {
+        return existsSync(winExe);
+    }
+    return true;
 }
 
 function decodeReg(buffer) {
@@ -129,17 +142,17 @@ function libraryRoots(steamRoot) {
     return libs;
 }
 
-function discoverTerraria() {
+function discoverFactorio() {
     const seen = new Set();
     for (const steam of steamRoots()) {
         for (const lib of libraryRoots(steam)) {
-            const install = path.join(lib, "steamapps", "common", "Terraria");
+            const install = path.join(lib, "steamapps", "common", "Factorio");
             const key = path.resolve(install).toLowerCase();
             if (seen.has(key)) {
                 continue;
             }
             seen.add(key);
-            if (isTerrariaRoot(install)) {
+            if (isFactorioRoot(install)) {
                 return path.resolve(install);
             }
         }
@@ -164,14 +177,16 @@ function resolveTypescript() {
 
 function main() {
     const { install: given, release } = parseArgs(process.argv.slice(2));
-    const install = given ?? discoverTerraria();
+    const install = given ?? discoverFactorio();
     if (!install) {
         fail(
-            "没有找到本机 Terraria（Content/Images）。请安装 Steam 版，或执行：pnpm launch -- --path <安装根>",
+            "没有找到本机 Factorio（data/base + data/core）。请安装 Steam 版，或执行：pnpm launch -- --path <安装根>",
         );
     }
-    if (!isTerrariaRoot(install)) {
-        fail(`不是 Terraria 安装根（缺少 Content/Images）：${install}`);
+    if (!isFactorioRoot(install)) {
+        fail(
+            `不是 Factorio 安装根（缺少 data/base 或 data/core）：${install}`,
+        );
     }
 
     console.log(`pnpm launch：安装根 ${install}`);
@@ -183,10 +198,10 @@ function main() {
     run(process.execPath, [
         resolveTypescript(),
         "-p",
-        path.join(root, "projects", "hosts", "terraria", "tsconfig.json"),
+        path.join(root, "projects", "hosts", "factorio", "tsconfig.json"),
     ]);
     run(process.execPath, [
-        path.join(root, "projects", "hosts", "terraria", "dist", "cli.js"),
+        path.join(root, "projects", "hosts", "factorio", "dist", "cli.js"),
         "emulate",
         "--path",
         install,

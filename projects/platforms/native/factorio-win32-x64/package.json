@@ -1,0 +1,19 @@
+{
+    "name": "@game-gpt/factorio-win32-x64",
+    "version": "0.0.0",
+    "private": true,
+    "description": "Factorio native N-API addon (win32-x64)",
+    "license": "Apache-2.0",
+    "os": [
+        "win32"
+    ],
+    "cpu": [
+        "x64"
+    ],
+    "main": "fa.win32-x64-msvc.node",
+    "files": [
+        "fa.win32-x64-msvc.node",
+        "README.md"
+    ],
+    "preferUnplugged": true
+}

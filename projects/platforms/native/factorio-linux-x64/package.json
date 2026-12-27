@@ -1,0 +1,19 @@
+{
+    "name": "@game-gpt/factorio-linux-x64",
+    "version": "0.0.0",
+    "private": true,
+    "description": "Factorio native N-API addon (linux-x64)",
+    "license": "Apache-2.0",
+    "os": [
+        "linux"
+    ],
+    "cpu": [
+        "x64"
+    ],
+    "main": "fa.linux-x64-gnu.node",
+    "files": [
+        "fa.linux-x64-gnu.node",
+        "README.md"
+    ],
+    "preferUnplugged": true
+}

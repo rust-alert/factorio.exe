@@ -1,0 +1,14 @@
+# 复制为 `.cargo/config.toml`（已 gitignore）以使用本机 SparkEngine 检出。
+
+[patch."https://github.com/game-gpt/SparkleEngine.git"]
+spark-core = { path = "../SparkEngine/projects/foundation/spark-core" }
+spark-ecs = { path = "../SparkEngine/projects/foundation/spark-ecs" }
+spark-time = { path = "../SparkEngine/projects/foundation/spark-time" }
+spark-input = { path = "../SparkEngine/projects/foundation/spark-input" }
+spark-localization = { path = "../SparkEngine/projects/foundation/spark-localization" }
+spark-renderer = { path = "../SparkEngine/projects/graphics/spark-renderer" }
+spark-renderer-wgpu = { path = "../SparkEngine/projects/graphics/spark-renderer-wgpu" }
+spark-engine = { path = "../SparkEngine/projects/gameplay/spark-engine" }
+spark-widget = { path = "../SparkEngine/projects/graphics/spark-widget" }
+spark-audio = { path = "../SparkEngine/projects/graphics/spark-audio" }
+spark-image = { path = "../SparkEngine/projects/graphics/spark-image" }
