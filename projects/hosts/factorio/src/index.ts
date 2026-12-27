@@ -39,7 +39,7 @@ export interface FactorioHostBindings {
 
 interface FactorioAddon {
     JsFactorioHost: new () => {
-        info(): { name: string; version: string; npm_package: string };
+        info(): { name: string; version: string; npmPackage: string };
         vec2Length(x: number, y: number): number;
         prototypeCount(): number;
         validatePath(path: string): void;
@@ -81,7 +81,7 @@ export function loadFactorio(_options: LoadOptions = {}): FactorioHostBindings {
             return {
                 name: i.name,
                 version: i.version,
-                npmPackage: i.npm_package,
+                npmPackage: i.npmPackage,
             };
         },
         vec2Length: (x, y) => host.vec2Length(x, y),
