@@ -13,6 +13,7 @@ mod assets;
 mod export;
 mod install;
 mod render;
+mod session;
 mod sim;
 mod sprite;
 
@@ -24,8 +25,12 @@ use spark_renderer::WindowConfig;
 use crate::app::{FactorioApp, FactorioNativePlugin};
 pub use crate::export::{extract_content, unpack_content};
 pub use crate::install::{
-    PATH_FIELD_DOC, err_out_inside_install, validate_original_install,
+    CODE_DATA_MISSING, CODE_FILE_MISSING, CODE_INFO_INVALID, CODE_NOT_DIRECTORY, CODE_NOT_FOUND,
+    CODE_PATH_EMPTY, CODE_PLATFORM_BINARY_MISSING, CODE_VERSION_UNSUPPORTED, InstallCheckError,
+    InstallInfo, PATH_FIELD_DOC, SUPPORTED_MAJOR_VERSION, err_out_inside_install, inspect_install,
+    validate_original_install,
 };
+pub use crate::session::{DataStageSummary, SessionState, SessionStatus};
 
 /// `factorio emulate --path` 的运行参数。
 #[derive(Debug, Clone)]
@@ -44,11 +49,17 @@ impl EmulateOptions {
 
 /// 启动模拟窗口（阻塞至关闭）。
 pub fn run_emulate(opts: EmulateOptions) -> Result<(), String> {
+    run_emulate_observed(opts, |_| {})
+}
+
+/// 启动模拟窗口，并在数据阶段完成后回调本次摘要。
+///
+/// 安装根只以参数形式传递，不写入任何进程全局环境变量。
+pub fn run_emulate_observed(
+    opts: EmulateOptions,
+    mut on_data_stage: impl FnMut(&DataStageSummary),
+) -> Result<(), String> {
     validate_original_install(&opts.original_path)?;
-    // SAFETY: 仅写入内容根路径供惰性加载读取；单进程 emulate 生命周期内有效。
-    unsafe {
-        std::env::set_var("FA_CONTENT", &opts.original_path);
-    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -60,13 +71,20 @@ pub fn run_emulate(opts: EmulateOptions) -> Result<(), String> {
     tracing::info!("{}", install::emulate_banner(&opts.original_path));
 
     let registry = fa_core::run_data_stage(&opts.original_path).map_err(|e| e.to_string())?;
+    let summary = DataStageSummary {
+        prototypes: registry.total_count(),
+        items: registry.count_type("item"),
+        recipes: registry.count_type("recipe"),
+        tiles: registry.count_type("tile"),
+    };
     tracing::info!(
-        total = registry.total_count(),
-        items = registry.count_type("item"),
-        recipes = registry.count_type("recipe"),
-        tiles = registry.count_type("tile"),
+        total = summary.prototypes,
+        items = summary.items,
+        recipes = summary.recipes,
+        tiles = summary.tiles,
         "原型注册表就绪"
     );
+    on_data_stage(&summary);
 
     let mut app = FactorioApp::new(opts.original_path.clone(), registry);
     app.boot_world_scene();

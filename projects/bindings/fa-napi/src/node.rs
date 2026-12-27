@@ -2,7 +2,7 @@
 
 use wae_napi::{Error, Result, class, object, register_module};
 
-use crate::host::FactorioJsHost;
+use crate::host::{FactorioJsHost, SessionView};
 
 /// JS 侧宿主信息。
 #[object]
@@ -15,6 +15,39 @@ pub struct JsHostInfo {
     pub npm_package: String,
 }
 
+/// JS 侧会话状态（与 Rust `SessionView` 逐字段一致）。
+#[object]
+pub struct JsSessionState {
+    /// `idle` / `running` / `completed` / `failed`。
+    pub status: String,
+    /// 本次或最近一次运行的安装根。
+    pub install_root: Option<String>,
+    /// 最近一次成功数据阶段的原型总数；未运行或失败时省略。
+    pub prototypes: Option<u32>,
+    /// `item` 原型数。
+    pub items: Option<u32>,
+    /// `recipe` 原型数。
+    pub recipes: Option<u32>,
+    /// `tile` 原型数。
+    pub tiles: Option<u32>,
+    /// 最近一次失败的错误文本。
+    pub error: Option<String>,
+}
+
+impl From<SessionView> for JsSessionState {
+    fn from(v: SessionView) -> Self {
+        Self {
+            status: v.status.to_owned(),
+            install_root: v.install_root,
+            prototypes: v.prototypes,
+            items: v.items,
+            recipes: v.recipes,
+            tiles: v.tiles,
+            error: v.error,
+        }
+    }
+}
+
 /// JS 侧 Factorio 宿主类。
 pub struct JsFactorioHost {
     inner: FactorioJsHost,
@@ -22,10 +55,12 @@ pub struct JsFactorioHost {
 
 #[class]
 impl JsFactorioHost {
-    /// 创建宿主实例。
+    /// 创建宿主实例（会话状态从 `idle` 开始，实例之间互不共享）。
     #[constructor]
     fn new() -> Result<Self> {
-        Ok(Self { inner: FactorioJsHost::new() })
+        Ok(Self {
+            inner: FactorioJsHost::new(),
+        })
     }
 
     /// 返回宿主元信息。
@@ -45,10 +80,16 @@ impl JsFactorioHost {
         Ok(self.inner.vec2_length(x, y))
     }
 
-    /// 原型总数（未 emulate 前为 0）。
+    /// 最近一次成功会话的原型总数；未运行或最近一次失败时为 `undefined`。
     #[method]
-    fn prototype_count(&self) -> Result<u32> {
+    fn prototype_count(&self) -> Result<Option<u32>> {
         Ok(self.inner.prototype_count())
+    }
+
+    /// 当前会话状态（与 Rust `session_view()` 同一份数据）。
+    #[method]
+    fn session_state(&self) -> Result<JsSessionState> {
+        Ok(self.inner.session_view().into())
     }
 
     /// 校验安装根（不启动窗口）。

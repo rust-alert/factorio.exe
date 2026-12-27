@@ -4,6 +4,7 @@
 //! 产品入口：
 //!
 //! ```text
+//! factorio validate --path <Factorio 安装目录>
 //! factorio emulate --path <Factorio 安装目录>
 //! factorio unpack --path <安装根> --out <目录>
 //! factorio extract --path <安装根> --out <目录>
@@ -14,7 +15,7 @@ mod host;
 #[cfg(feature = "node")]
 mod node;
 
-pub use host::{FactorioJsHost, HostInfo};
+pub use host::{FactorioJsHost, HostInfo, SessionView};
 
 /// npm 元包名。
 pub const NPM_PACKAGE_NAME: &str = "@game-gpt/factorio";

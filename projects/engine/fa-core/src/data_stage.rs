@@ -58,6 +58,15 @@ pub fn run_data_stage(install_root: &Path) -> Result<PrototypeRegistry, DataStag
     let core = load_mod_info(&data_root.join("core"))?;
     let base = load_mod_info(&data_root.join("base"))?;
     let mods = vec![core, base];
+    for m in &mods {
+        let entry = m.root.join("data.lua");
+        if !entry.is_file() {
+            return Err(DataStageError(format!(
+                "缺少 {}：每个模组必须有 data.lua",
+                entry.display()
+            )));
+        }
+    }
 
     let lua = Lua::new();
     // Factorio 数据阶段禁用 io/os 的随意访问。保留基础库。
