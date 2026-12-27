@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use fa_types::resolve_mod_path;
-use spark_image::PixelImage;
 use spark_renderer::{DrawList, TextureId};
 
 /// 已解析的图标条目。
@@ -26,10 +25,9 @@ impl TextureCache {
         if let Some(id) = self.by_path.get(path) {
             return Some(*id);
         }
-        let img = PixelImage::load(path).ok()?;
-        let id = draw
-            .create_texture(img.width(), img.height(), img.into_rgba())
-            .ok()?;
+        let bytes = std::fs::read(path).ok()?;
+        let (w, h, rgba) = spark_png::decode_rgba8(&bytes).ok()?;
+        let id = draw.create_texture(w, h, rgba).ok()?;
         self.by_path.insert(path.to_path_buf(), id);
         Some(id)
     }

@@ -1,9 +1,11 @@
 //! 俯视工厂最小壳：地形块网格 + 可放置实体 stub + 图标快捷栏，WASD 平移。
 
 use fa_types::PrototypeRegistry;
-use spark_core::{Color, Rect};
+use spark_ecs::World;
+use spark_engine::{AppExit, FrameSnapshot, NativeGamePlugin, RenderFrame2d, RustPhase, SparkRuntime, UiBuffer2d};
+use spark_types::{Color, Rect};
 use spark_input::{Key, MouseBtn};
-use spark_renderer::{DrawList, FrameCtx, GameHost, TextureId, UiRenderBatch};
+use spark_renderer::{DrawList, FrameCtx, TextureId, UiRenderBatch};
 
 use crate::assets::{IconEntry, TextureCache, collect_proof_icons, resolve_icon};
 use std::path::PathBuf;
@@ -207,8 +209,8 @@ impl FactorioApp {
     }
 }
 
-impl GameHost for FactorioApp {
-    fn update(&mut self, frame: &FrameCtx<'_>) {
+impl FactorioApp {
+    fn update_frame(&mut self, frame: &FrameCtx<'_>) {
         self.screen_w = frame.screen_w;
         self.screen_h = frame.screen_h;
         let speed = 320.0 * frame.dt;
@@ -252,7 +254,7 @@ impl GameHost for FactorioApp {
         }
     }
 
-    fn draw(&mut self, draw: &mut DrawList) {
+    fn draw_world(&mut self, draw: &mut DrawList) {
         draw.begin_world();
         draw.fill_rect(
             Rect::new(0.0, 0.0, self.screen_w, self.screen_h),
@@ -369,8 +371,49 @@ impl GameHost for FactorioApp {
             }
         }
     }
+}
 
-    fn should_exit(&self) -> bool {
-        self.exit
+/// Factorio 原生玩法插件：只向 [`SparkRuntime`] 登记系统与绘制，不持有主循环。
+pub struct FactorioNativePlugin;
+
+impl NativeGamePlugin for FactorioNativePlugin {
+    fn build(&self, runtime: &mut SparkRuntime) {
+        runtime.add_system(RustPhase::Update, "factorio_update", factorio_update);
+        runtime.add_render_fn("factorio_draw", factorio_draw);
     }
+}
+
+fn factorio_update(world: &mut World) {
+    let Some(snap) = world.resources.get::<FrameSnapshot>().cloned() else {
+        return;
+    };
+    let Some(mut app) = world.resources.remove::<FactorioApp>() else {
+        return;
+    };
+    let frame = FrameCtx {
+        input: &snap.input,
+        dt: snap.dt,
+        screen_w: snap.screen_w,
+        screen_h: snap.screen_h,
+        dpi_scale: snap.dpi_scale,
+        timing: Default::default(),
+    };
+    app.update_frame(&frame);
+    if app.exit {
+        if let Some(exit) = world.resources.get_mut::<AppExit>() {
+            exit.request();
+        }
+    }
+    world.resources.insert(app);
+}
+
+fn factorio_draw(world: &mut World, _frame: &RenderFrame2d, draw: &mut DrawList) {
+    let Some(mut app) = world.resources.remove::<FactorioApp>() else {
+        return;
+    };
+    app.draw_world(draw);
+    let mut ui_batch = UiRenderBatch::new();
+    app.draw_ui(&mut ui_batch);
+    world.resources.insert(UiBuffer2d { batch: Some(ui_batch) });
+    world.resources.insert(app);
 }

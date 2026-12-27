@@ -14,5 +14,3 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 path = "src/lib.rs"
 
-[dependencies]
-spark-core = { workspace = true }

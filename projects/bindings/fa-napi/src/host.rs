@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use spark_core::Vec2;
+use spark_types::Vec2;
 
 use fa_game::{
     EmulateOptions, extract_content, run_emulate, unpack_content, validate_original_install,
@@ -75,7 +75,7 @@ impl FactorioJsHost {
         )
     }
 
-    /// 校验并复制 PNG。编码走 `spark-image`。
+    /// 校验并复制 PNG。解码校验走 `spark-png`。
     pub fn extract(&self, path: &str, out: &str, only: &[String]) -> Result<String, String> {
         validate_original_install(PathBuf::from(path).as_path())?;
         extract_content(

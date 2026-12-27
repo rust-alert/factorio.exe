@@ -22,17 +22,12 @@ fa-game = { path = "projects/engine/fa-game" }
 fa-napi = { path = "projects/bindings/fa-napi" }
 fa-wasm = { path = "projects/bindings/fa-wasm" }
 # Spark 走 git `dev`。本机 path 覆盖放在已 gitignore 的 `.cargo/config.toml`。
-spark-core = { git = "https://github.com/game-gpt/SparkleEngine.git", branch = "dev" }
-spark-ecs = { git = "https://github.com/game-gpt/SparkleEngine.git", branch = "dev" }
-spark-time = { git = "https://github.com/game-gpt/SparkleEngine.git", branch = "dev" }
-spark-input = { git = "https://github.com/game-gpt/SparkleEngine.git", branch = "dev" }
-spark-localization = { git = "https://github.com/game-gpt/SparkleEngine.git", branch = "dev" }
-spark-renderer = { git = "https://github.com/game-gpt/SparkleEngine.git", branch = "dev" }
-spark-renderer-wgpu = { git = "https://github.com/game-gpt/SparkleEngine.git", branch = "dev" }
-spark-engine = { git = "https://github.com/game-gpt/SparkleEngine.git", branch = "dev" }
-spark-widget = { git = "https://github.com/game-gpt/SparkleEngine.git", branch = "dev" }
-spark-audio = { git = "https://github.com/game-gpt/SparkleEngine.git", branch = "dev" }
-spark-image = { git = "https://github.com/game-gpt/SparkleEngine.git", branch = "dev" }
+spark-types = { git = "https://github.com/game-gpt/SparkleEngine.git", rev = "375e4c29df9c075043ff19e72e7f667c2839d92a" }
+spark-ecs = { git = "https://github.com/game-gpt/SparkleEngine.git", rev = "375e4c29df9c075043ff19e72e7f667c2839d92a" }
+spark-input = { git = "https://github.com/game-gpt/SparkleEngine.git", rev = "375e4c29df9c075043ff19e72e7f667c2839d92a" }
+spark-renderer = { git = "https://github.com/game-gpt/SparkleEngine.git", rev = "375e4c29df9c075043ff19e72e7f667c2839d92a" }
+spark-engine = { git = "https://github.com/game-gpt/SparkleEngine.git", rev = "375e4c29df9c075043ff19e72e7f667c2839d92a" }
+spark-png = { git = "https://github.com/game-gpt/SparkleEngine.git", rev = "375e4c29df9c075043ff19e72e7f667c2839d92a" }
 mlua = { version = "0.10", default-features = false, features = ["lua52", "vendored", "serialize"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

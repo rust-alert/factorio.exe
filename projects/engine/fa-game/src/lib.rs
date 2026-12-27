@@ -15,10 +15,10 @@ mod install;
 
 use std::path::{Path, PathBuf};
 
-use spark_engine::run_game;
+use spark_engine::{SparkRuntime, run_runtime};
 use spark_renderer::WindowConfig;
 
-use crate::app::FactorioApp;
+use crate::app::{FactorioApp, FactorioNativePlugin};
 pub use crate::export::{extract_content, unpack_content};
 pub use crate::install::{
     PATH_FIELD_DOC, err_out_inside_install, validate_original_install,
@@ -65,17 +65,21 @@ pub fn run_emulate(opts: EmulateOptions) -> Result<(), String> {
         "原型注册表就绪"
     );
 
-    let mut host = FactorioApp::new(opts.original_path.clone(), registry);
-    host.boot_proof_scene();
+    let mut app = FactorioApp::new(opts.original_path.clone(), registry);
+    app.boot_proof_scene();
 
-    run_game(
+    let mut runtime = SparkRuntime::new();
+    runtime.insert_resource(app);
+    runtime.register_native(&FactorioNativePlugin);
+
+    run_runtime(
         WindowConfig {
             title: "Factorio (Rust rewrite)".into(),
             width: 1280,
             height: 720,
             clear_color: [0.08, 0.09, 0.11, 1.0],
         },
-        host,
+        runtime,
     )
     .map_err(|e| e.to_string())
 }

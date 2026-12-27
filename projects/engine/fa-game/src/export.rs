@@ -82,9 +82,9 @@ pub fn extract_content(install: &Path, out: &Path, only: &[String]) -> Result<St
     let mut n = 0usize;
     for src in &files {
         // 验证可解码
-        spark_image::PixelImage::load(src).map_err(|e| {
-            format!("解码失败 {}：{e}", src.display())
-        })?;
+        let bytes = fs::read(src).map_err(|e| format!("读取失败 {}：{e}", src.display()))?;
+        spark_png::decode_rgba8(&bytes)
+            .map_err(|e| format!("解码失败 {}：{e}", src.display()))?;
         let rel = src.strip_prefix(&data).unwrap_or(src.as_path());
         let dst = out.join(rel);
         if let Some(parent) = dst.parent() {
