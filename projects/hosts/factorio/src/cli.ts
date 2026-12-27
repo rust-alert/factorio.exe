@@ -2,22 +2,24 @@
 /**
  * 产品入口：
  *
- *   factorio emulate --path <Factorio 安装根>
- *   factorio unpack  --path <安装根> --out <目录> [--only <子串>]
- *   factorio extract --path <安装根> --out <目录> [--only <子串>]
+ *   factorio validate --path <Factorio 安装根>
+ *   factorio emulate  --path <Factorio 安装根>
+ *   factorio unpack   --path <安装根> --out <目录> [--only <子串>]
+ *   factorio extract  --path <安装根> --out <目录> [--only <子串>]
  *
  * 窗口只由 emulate 打开。unpack / extract 不把文件写进本仓库。
  */
 
-import { loadFactorio } from "./index";
+import { FactorioInstallError, loadFactorio, validateInstall } from "./index";
 
 function usage(): never {
     console.error(`用法：
-  factorio emulate --path <Factorio 安装根>
-  factorio unpack  --path <安装根> --out <目录> [--only <子串>]
-  factorio extract --path <安装根> --out <目录> [--only <子串>]
+  factorio validate --path <Factorio 安装根>
+  factorio emulate  --path <Factorio 安装根>
+  factorio unpack   --path <安装根> --out <目录> [--only <子串>]
+  factorio extract  --path <安装根> --out <目录> [--only <子串>]
 
-须传入已安装的 Factorio 根目录（含 data/base、data/core）。
+须传入已安装且受支持的 Factorio 根目录（含 data/base、data/core，Windows 还需 bin/x64/factorio.exe）。
 本仓库不附带商业素材。unpack / extract 的 --out 必须在仓库和安装目录之外。
 不能用 cargo run 启动游戏。`);
     process.exitCode = 2;
@@ -26,7 +28,7 @@ function usage(): never {
 
 function takeValue(argv: string[], i: number, flag: string): string {
     const value = argv[i];
-    if (!value || value.startsWith("--")) {
+    if (value === undefined || value.startsWith("--")) {
         console.error(`${flag} 缺少值。`);
         usage();
     }
@@ -40,10 +42,18 @@ function parsePath(argv: string[]): { path: string; out?: string; only: string[]
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
         if (a === "--path" || a === "-p") {
+            if (original !== undefined) {
+                console.error("重复指定 --path。");
+                usage();
+            }
             original = takeValue(argv, ++i, a);
             continue;
         }
         if (a.startsWith("--path=")) {
+            if (original !== undefined) {
+                console.error("重复指定 --path。");
+                usage();
+            }
             original = a.slice("--path=".length);
             continue;
         }
@@ -66,28 +76,66 @@ function parsePath(argv: string[]): { path: string; out?: string; only: string[]
         console.error(`未知参数：${a}`);
         usage();
     }
-    if (!original || !original.trim()) {
-        console.error("缺少 --path。");
+    if (original === undefined || !original.trim()) {
+        console.error(`${original === undefined ? "缺少" : "空值"} --path（INSTALL_PATH_EMPTY）。`);
         usage();
     }
     return { path: original.trim(), out: out?.trim(), only };
 }
 
+function reportInstallError(error: unknown): never {
+    if (error instanceof FactorioInstallError) {
+        console.error(`安装校验失败：${error.message}`);
+        process.exit(1);
+    }
+    throw error;
+}
+
 function main() {
     const [command, ...rest] = process.argv.slice(2);
-    if (command !== "emulate" && command !== "unpack" && command !== "extract") {
+    if (
+        command !== "validate" &&
+        command !== "emulate" &&
+        command !== "unpack" &&
+        command !== "extract"
+    ) {
         usage();
     }
-    const { path, out, only } = parsePath(rest);
+    let parsed: ReturnType<typeof parsePath>;
+    try {
+        parsed = parsePath(rest);
+    } catch (error) {
+        if (error instanceof Error && error.message === "usage") {
+            return;
+        }
+        throw error;
+    }
+    const { path, out, only } = parsed;
+
+    let info: { root: string; version: string };
+    try {
+        info = validateInstall(path);
+    } catch (error) {
+        reportInstallError(error);
+    }
+
+    if (command === "validate") {
+        if (out || only.length > 0) {
+            console.error("validate 不接受 --out / --only。");
+            usage();
+        }
+        console.log(`ok：Factorio ${info.version} → ${info.root}`);
+        return;
+    }
+
     const host = loadFactorio();
-    host.validatePath(path);
     if (command === "emulate") {
         if (out || only.length > 0) {
             console.error("emulate 不接受 --out / --only。");
             usage();
         }
-        console.log(`factorio emulate：安装根 ${path}`);
-        host.emulate(path);
+        console.log(`factorio emulate：安装根 ${info.root}`);
+        host.emulate(info.root);
         return;
     }
     if (!out) {
@@ -96,9 +144,14 @@ function main() {
     }
     const line =
         command === "unpack"
-            ? host.unpack(path, out, only)
-            : host.extract(path, out, only);
+            ? host.unpack(info.root, out, only)
+            : host.extract(info.root, out, only);
     console.log(line);
 }
 
-main();
+try {
+    main();
+} catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+}

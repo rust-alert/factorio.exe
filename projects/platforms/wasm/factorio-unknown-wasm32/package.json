@@ -19,6 +19,7 @@
     ],
     "scripts": {
         "build": "tsc -p tsconfig.json",
+        "typecheck": "tsc -p tsconfig.json --noEmit",
         "build:wasm": "cargo build -p fa-wasm --manifest-path ../../../../Cargo.toml --target wasm32-unknown-unknown --release && node ./scripts/copy-from-cargo.mjs",
         "copy:wasm": "node ./scripts/copy-from-cargo.mjs"
     },

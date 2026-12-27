@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 
@@ -116,24 +116,85 @@ export function detectNativePlatformPackage(
     return nativePackageName(platformShort(platformTriple(platform, arch)));
 }
 
-export function resolveNativePath(): string {
+/** `resolveNativePath` 的可选项。 */
+export interface NativeLoadOptions {
+    /**
+     * 显式指定平台包（例如 `@game-gpt/factorio-win32-x64`）。
+     * 传入即按其校验：必须是已知的原生平台包，且与当前宿主平台一致。
+     */
+    platformPackage?: FactorioPlatformPackage | (string & {});
+}
+
+export interface ResolvedNative {
+    packageName: `@game-gpt/factorio-${FactorioNativeShort}`;
+    triple: string;
+    /** 候选 `.node` 文件名。 */
+    binary: string;
+    /** 已确认存在的 addon 绝对路径。 */
+    path: string;
+}
+
+function assertPlatformSelection(
+    options: NativeLoadOptions | undefined,
+): `@game-gpt/factorio-${FactorioNativeShort}` | undefined {
+    if (!options || options.platformPackage === undefined) {
+        return undefined;
+    }
+    const requested = options.platformPackage;
+    if (requested === WASM_PLATFORM_PACKAGE) {
+        throw new Error(
+            "`loadFactorio` 只加载原生 `.node`。Wasm 请使用 `@game-gpt/factorio-unknown-wasm32`。",
+        );
+    }
+    const known = TABLE.find(
+        (p) => p.packageName === requested && p.kind === "native",
+    );
+    if (!known) {
+        throw new Error(`不受支持的原生平台包：${String(requested)}`);
+    }
+    const current = detectNativePlatformPackage();
+    if (requested !== current) {
+        throw new Error(
+            `平台包不匹配：请求 ${String(requested)}，当前宿主需要 ${current}`,
+        );
+    }
+    return current;
+}
+
+/** 解析原生 addon 路径。校验先于任何缓存：选项非法或文件缺失都直接抛错。 */
+export function resolveNative(
+    options: NativeLoadOptions = {},
+): ResolvedNative {
+    const selected = assertPlatformSelection(options);
+    const triple = platformTriple();
+    const short = platformShort(triple);
+    const name = selected ?? nativePackageName(short);
+    if (name !== nativePackageName(short)) {
+        throw new Error(
+            `平台包不匹配：请求 ${name}，当前宿主需要 ${nativePackageName(short)}`,
+        );
+    }
+    const binary = `fa.${triple}.node`;
+
     const envPath =
         (typeof process.env.FA_NATIVE_NODE === "string" &&
             process.env.FA_NATIVE_NODE.trim()) ||
         "";
     if (envPath) {
         const abs = path.resolve(envPath);
-        if (!existsSync(abs)) {
+        let isFile = false;
+        try {
+            isFile = statSync(abs).isFile();
+        } catch {
+            isFile = false;
+        }
+        if (!isFile) {
             throw new Error(`FA_NATIVE_NODE 指向的文件不存在：${abs}`);
         }
-        return abs;
+        return { packageName: name, triple, binary, path: abs };
     }
 
-    const triple = platformTriple();
-    const short = platformShort(triple);
-    const name = nativePackageName(short);
     const folder = `factorio-${short}`;
-    const binary = `fa.${triple}.node`;
     const candidates: string[] = [];
 
     try {
@@ -150,7 +211,7 @@ export function resolveNativePath(): string {
             "..",
             "node_modules",
             "@game-gpt",
-            `factorio-${short}`,
+            folder,
             binary,
         ),
         path.join(
@@ -158,7 +219,7 @@ export function resolveNativePath(): string {
             "..",
             "node_modules",
             "@game-gpt",
-            `factorio-${short}`,
+            folder,
             "fa.node",
         ),
     );
@@ -187,7 +248,9 @@ export function resolveNativePath(): string {
     );
 
     for (const p of candidates) {
-        if (existsSync(p)) return p;
+        if (existsSync(p)) {
+            return { packageName: name, triple, binary, path: p };
+        }
     }
 
     throw new Error(
@@ -195,4 +258,8 @@ export function resolveNativePath(): string {
             `请运行：node scripts/build/napi.mjs\n` +
             `已查找：\n${candidates.map((c) => `  - ${c}`).join("\n")}`,
     );
+}
+
+export function resolveNativePath(options: NativeLoadOptions = {}): string {
+    return resolveNative(options).path;
 }
