@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use fa_game::{
-    create_runtime, Entity, SimulationState, SystemTrace, LOGIC_STEP_SECONDS, MAX_SUBSTEPS,
+    create_runtime, ClockReport, Entity, SimulationState, SystemTrace, LOGIC_HZ, MAX_SUBSTEPS,
 };
 use fa_types::PrototypeRegistry;
 use serde::Serialize;
@@ -42,6 +42,7 @@ pub struct HeadlessSession {
     input: Input,
     install_root: PathBuf,
     registry: PrototypeRegistry,
+    clock: ClockReport,
 }
 
 pub struct FrameAdvance {
@@ -61,15 +62,13 @@ impl HeadlessSession {
     ) -> Result<Self, String> {
         let (runtime, _catalog) =
             create_runtime(install_root.to_path_buf(), registry.clone(), boot_world);
-        let host = RuntimeHost2d::new(
-            runtime,
-            FrameLoopConfig::fixed(LOGIC_STEP_SECONDS, MAX_SUBSTEPS),
-        );
+        let host = RuntimeHost2d::new(runtime, FrameLoopConfig::fixed_hz(LOGIC_HZ, MAX_SUBSTEPS));
         Ok(Self {
             host,
             input: Input::default(),
             install_root: install_root.to_path_buf(),
             registry,
+            clock: ClockReport::default(),
         })
     }
 
@@ -139,6 +138,11 @@ impl HeadlessSession {
             .unwrap_or_default()
     }
 
+    /// 运行时整数纳秒时钟的显式规划累计报告。
+    pub fn clock_report(&self) -> &ClockReport {
+        &self.clock
+    }
+
     pub fn add_tick_delta(&mut self, delta: i64) -> Result<(), String> {
         let state = self
             .host
@@ -161,12 +165,14 @@ impl HeadlessSession {
         let ctx = FrameCtx {
             input: &self.input,
             dt,
+            dt_ns: frame.dt_ns,
             screen_w: 1280.0,
             screen_h: 720.0,
             dpi_scale: 1.0,
             timing: FrameTiming::default(),
         };
         self.host.simulate(&ctx);
+        self.clock.record(&self.host.frame_loop().last_report());
         if let Some(failure) = self.host.runtime.last_failure() {
             return Err(format!(
                 "runtime_failure: {}: {}",
@@ -481,6 +487,7 @@ fn empty_report(case_id: &str, case_name: &str, seed: u64) -> CaseReport {
             distinct_dt_ns: Vec::new(),
         },
         time_series_ns: Vec::new(),
+        clock: ClockReport::default(),
         logical_steps: 0,
         tick: 0,
         systems: BTreeMap::new(),
@@ -600,6 +607,7 @@ fn fill_report_from_session(
     };
     report.observations = executed.observations.clone();
     report.inputs = executed.inputs.clone();
+    report.clock = session.clock_report().clone();
     report.systems = trace.executions.clone();
     report.consumed_actions = trace.consumed_actions.clone();
     match session.simulation() {
@@ -656,11 +664,12 @@ pub fn run_plan(
                             false,
                         )
                         .0,
-                        FrameLoopConfig::fixed(LOGIC_STEP_SECONDS, MAX_SUBSTEPS),
+                        FrameLoopConfig::fixed_hz(LOGIC_HZ, MAX_SUBSTEPS),
                     ),
                     input: Input::default(),
                     install_root: install_root.to_path_buf(),
                     registry: PrototypeRegistry::default(),
+                    clock: ClockReport::default(),
                 },
             };
         }
@@ -1498,14 +1507,29 @@ fn run_case_h08(seed: u64) -> CaseReport {
     let mut report = reports[0].1.clone();
     report.observations = Vec::new();
     report.time_series_ns = Vec::new();
-    report.required_assertions = 6;
+    report.required_assertions = 7;
     let mut all_steps_ok = true;
     let mut all_digest_same = true;
+    let mut all_clock_ok = true;
     let digest_60 = reports[0].1.world_digest.clone();
     for (name, item) in &reports {
         let ok = item.logical_steps == 60 && item.status == RunStatus::Passed;
         all_steps_ok &= ok;
         all_digest_same &= item.world_digest == digest_60;
+        let expected_frames: u64 = match *name {
+            "60hz" => 60,
+            "120hz" => 120,
+            "30hz" => 30,
+            _ => 12,
+        };
+        let clock_ok = item.clock.frames == expected_frames
+            && item.clock.executed_steps_total == 60
+            && item.clock.requested_steps_total == 60
+            && item.clock.truncated_frames == 0
+            && item.clock.dropped_steps_total == 0
+            && item.clock.max_substeps == MAX_SUBSTEPS
+            && item.clock.drop_policy == "drop_excess_whole_steps";
+        all_clock_ok &= clock_ok;
         report.add_assertion(
             &format!("split_{name}_60_steps"),
             ok,
@@ -1534,6 +1558,17 @@ fn run_case_h08(seed: u64) -> CaseReport {
             reports
                 .iter()
                 .map(|(name, item)| (*name, item.logical_steps))
+                .collect::<Vec<_>>()
+        ),
+    );
+    report.add_assertion(
+        "clock_report_authoritative",
+        all_clock_ok,
+        format!(
+            "clock={:?}",
+            reports
+                .iter()
+                .map(|(name, item)| (*name, item.clock.clone()))
                 .collect::<Vec<_>>()
         ),
     );

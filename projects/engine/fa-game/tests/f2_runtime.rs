@@ -2,8 +2,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use fa_game::{
-    LOGIC_STEP_SECONDS, MAX_SUBSTEPS, PresentationState, RegistryState, SimulationState,
-    create_runtime,
+    DesktopProbe, LOGIC_HZ, MAX_SUBSTEPS, PresentationState, RegistryState, SimulationState,
+    create_runtime, create_runtime_with_probe,
 };
 use spark_engine::{FrameLoopConfig, RuntimeHost2d, UiBuffer2d};
 use spark_input::{ButtonState, Input, Key, MouseBtn};
@@ -16,23 +16,25 @@ fn new_host(name: &str) -> (RuntimeHost2d, std::path::PathBuf) {
     let root = support::fixture_root(name);
     let registry = support::synthetic_registry(&root);
     let (runtime, _) = create_runtime(root.clone(), registry, false);
-    let host = RuntimeHost2d::new(
-        runtime,
-        FrameLoopConfig::fixed(LOGIC_STEP_SECONDS, MAX_SUBSTEPS),
-    );
+    let host = RuntimeHost2d::new(runtime, FrameLoopConfig::fixed_hz(LOGIC_HZ, MAX_SUBSTEPS));
     (host, root)
 }
 
-fn simulate(host: &mut RuntimeHost2d, dt: f32, input: &Input) {
+fn simulate_ns(host: &mut RuntimeHost2d, dt_ns: u64, input: &Input) {
     let frame = FrameCtx {
         input,
-        dt,
+        dt: dt_ns as f32 / 1_000_000_000.0,
+        dt_ns,
         screen_w: 1280.0,
         screen_h: 720.0,
         dpi_scale: 1.0,
         timing: Default::default(),
     };
     host.simulate(&frame);
+}
+
+fn simulate(host: &mut RuntimeHost2d, dt: f32, input: &Input) {
+    simulate_ns(host, (dt as f64 * 1_000_000_000.0).round() as u64, input);
 }
 
 fn state(host: &RuntimeHost2d) -> &SimulationState {
@@ -52,27 +54,26 @@ fn run_seconds(host: &mut RuntimeHost2d, frames: &[f32]) {
 
 #[test]
 fn fixed_step_contract_holds_for_60_120_30_and_irregular_nanosecond_frames() {
-    {
-        let (mut host, _) = new_host("f2-60fps");
-        run_seconds(&mut host, &vec![1.0 / 60.0; 60]);
-        assert_eq!(state(&host).committed_steps, 60);
-        assert_eq!(state(&host).sim.tick, 60);
-    }
-    {
-        let (mut host, _) = new_host("f2-120fps");
-        run_seconds(&mut host, &vec![1.0 / 120.0; 120]);
-        assert_eq!(state(&host).committed_steps, 60);
-        assert_eq!(state(&host).sim.tick, 60);
-    }
-    {
-        let (mut host, _) = new_host("f2-30fps");
-        run_seconds(&mut host, &vec![1.0 / 30.0; 30]);
-        assert_eq!(state(&host).committed_steps, 60);
-        assert_eq!(state(&host).sim.tick, 60);
+    let input = Input::default();
+    for (label, dt_ns, frames) in [
+        ("60fps", 16_666_667u64, 60usize),
+        ("120fps", 8_333_334u64, 120usize),
+        ("30fps", 33_333_334u64, 30usize),
+    ] {
+        let (mut host, _) = new_host(&format!("f2-{label}"));
+        let expected_last_steps = if frames == 30 { 2 } else { 1 };
+        for _ in 0..frames {
+            simulate_ns(&mut host, dt_ns, &input);
+        }
+        assert_eq!(state(&host).committed_steps, 60, "{label}");
+        assert_eq!(state(&host).sim.tick, 60, "{label}");
+        let last = host.frame_loop().last_report();
+        assert_eq!(last.steps, expected_last_steps, "{label}");
+        assert!(!last.clamped, "{label}");
     }
     {
         let (mut host, _) = new_host("f2-irregular");
-        // 整数纳秒帧切分，合计 1_000_000_000ns；由运行时固定步而非游戏内累加器推进。
+        // 整数纳秒帧切分，合计 1_000_000_000ns；由运行时整数时钟唯一推进。
         let ns = [
             10_000_000u64,
             30_000_000,
@@ -87,11 +88,68 @@ fn fixed_step_contract_holds_for_60_120_30_and_irregular_nanosecond_frames() {
             150_000_000,
             150_000_000,
         ];
-        let frames: Vec<f32> = ns.iter().map(|n| *n as f32 / 1e9).collect();
-        run_seconds(&mut host, &frames);
+        for dt_ns in ns {
+            simulate_ns(&mut host, dt_ns, &input);
+        }
         assert_eq!(state(&host).committed_steps, 60);
         assert_eq!(state(&host).sim.tick, 60);
+        assert_eq!(host.frame_loop().last_report().remainder_ns, 0);
     }
+}
+
+#[test]
+fn runtime_reports_catch_up_limit_truncation_dropped_steps_and_remainder() {
+    let (mut host, _) = new_host("f2-clock-report");
+    let input = Input::default();
+    simulate_ns(&mut host, 1_010_000_000, &input);
+    let report = host.frame_loop().last_report();
+    assert_eq!(report.requested_steps, 60);
+    assert_eq!(report.steps, 16);
+    assert!(report.clamped);
+    assert_eq!(report.dropped_steps, 44);
+    assert_eq!(report.max_substeps, 16);
+    assert_eq!(report.remainder_ns, 10_000_000);
+    assert_eq!(report.drop_policy.as_str(), "drop_excess_whole_steps");
+    assert_eq!(state(&host).committed_steps, 16);
+
+    simulate_ns(&mut host, 6_666_667, &input);
+    let follow_up = host.frame_loop().last_report();
+    assert_eq!(follow_up.steps, 1);
+    assert_eq!(follow_up.remainder_ns, 0);
+    assert!(!follow_up.clamped);
+    assert_eq!(state(&host).committed_steps, 17);
+}
+
+#[test]
+fn desktop_probe_accumulates_clock_report_once_per_wall_frame_across_substeps() {
+    let root = support::fixture_root("f2-probe-clock");
+    let registry = support::synthetic_registry(&root);
+    let probe = DesktopProbe::new();
+    let (runtime, _) = create_runtime_with_probe(root, registry, false, Some(probe.clone()));
+    let mut host = RuntimeHost2d::new(runtime, FrameLoopConfig::fixed_hz(LOGIC_HZ, MAX_SUBSTEPS));
+    let input = Input::default();
+
+    // 30fps 的一帧拆成 2 个逻辑子步：桌面探针在每个子步被调用，但时钟报告只能计 1 个墙钟帧。
+    simulate_ns(&mut host, 33_333_334, &input);
+    let first = probe.snapshot();
+    assert_eq!(first.clock.frames, 1);
+    assert_eq!(first.clock.executed_steps_total, 2);
+    assert_eq!(first.clock.requested_steps_total, 2);
+    assert_eq!(first.clock.truncated_frames, 0);
+
+    // 超限墙钟帧显式记录上限、截断、丢弃整步、亚步余量与策略。
+    simulate_ns(&mut host, 1_010_000_000, &input);
+    let second = probe.snapshot();
+    assert_eq!(second.clock.frames, 2);
+    assert_eq!(second.clock.executed_steps_total, 18);
+    assert_eq!(second.clock.requested_steps_total, 62);
+    assert_eq!(second.clock.truncated_frames, 1);
+    assert_eq!(second.clock.dropped_steps_total, 44);
+    assert_eq!(second.clock.max_substeps, MAX_SUBSTEPS);
+    assert_eq!(second.clock.last_frame_requested_steps, 60);
+    assert_eq!(second.clock.last_frame_steps, 16);
+    assert_eq!(second.clock.last_remainder_ns, 10_000_000);
+    assert_eq!(second.clock.drop_policy, "drop_excess_whole_steps");
 }
 
 #[test]

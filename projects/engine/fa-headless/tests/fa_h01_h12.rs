@@ -104,6 +104,11 @@ fn fa_h07_input_edge_once_per_press() {
 fn fa_h08_time_splitting_equivalence() {
     let report = assert_case_passed("FA-H08", 108);
     assert_eq!(report.logical_steps, 60);
+    assert_eq!(report.clock.frames, 60);
+    assert_eq!(report.clock.executed_steps_total, 60);
+    assert_eq!(report.clock.requested_steps_total, 60);
+    assert_eq!(report.clock.truncated_frames, 0);
+    assert_eq!(report.clock.drop_policy, "drop_excess_whole_steps");
 }
 
 #[test]

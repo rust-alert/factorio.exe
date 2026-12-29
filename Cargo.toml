@@ -24,12 +24,12 @@ fa-render = { path = "projects/engine/fa-render" }
 fa-napi = { path = "projects/bindings/fa-napi" }
 fa-wasm = { path = "projects/bindings/fa-wasm" }
 # Spark 走 git `dev`。本机 path 覆盖放在已 gitignore 的 `.cargo/config.toml`。
-spark-types = { git = "https://github.com/game-gpt/SparkleEngine.git", rev = "375e4c29df9c075043ff19e72e7f667c2839d92a" }
-spark-ecs = { git = "https://github.com/game-gpt/SparkleEngine.git", rev = "375e4c29df9c075043ff19e72e7f667c2839d92a" }
-spark-input = { git = "https://github.com/game-gpt/SparkleEngine.git", rev = "375e4c29df9c075043ff19e72e7f667c2839d92a" }
-spark-renderer = { git = "https://github.com/game-gpt/SparkleEngine.git", rev = "375e4c29df9c075043ff19e72e7f667c2839d92a" }
-spark-engine = { git = "https://github.com/game-gpt/SparkleEngine.git", rev = "375e4c29df9c075043ff19e72e7f667c2839d92a" }
-spark-png = { git = "https://github.com/game-gpt/SparkleEngine.git", rev = "375e4c29df9c075043ff19e72e7f667c2839d92a" }
+spark-types = { git = "https://github.com/game-gpt/SparkleEngine.git", rev = "9f804f21805fcca45ee494f0c3ca503b65e7ef2a" }
+spark-ecs = { git = "https://github.com/game-gpt/SparkleEngine.git", rev = "9f804f21805fcca45ee494f0c3ca503b65e7ef2a" }
+spark-input = { git = "https://github.com/game-gpt/SparkleEngine.git", rev = "9f804f21805fcca45ee494f0c3ca503b65e7ef2a" }
+spark-renderer = { git = "https://github.com/game-gpt/SparkleEngine.git", rev = "9f804f21805fcca45ee494f0c3ca503b65e7ef2a" }
+spark-engine = { git = "https://github.com/game-gpt/SparkleEngine.git", rev = "9f804f21805fcca45ee494f0c3ca503b65e7ef2a" }
+spark-png = { git = "https://github.com/game-gpt/SparkleEngine.git", rev = "9f804f21805fcca45ee494f0c3ca503b65e7ef2a" }
 mlua = { version = "0.10", default-features = false, features = ["lua52", "vendored", "serialize"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

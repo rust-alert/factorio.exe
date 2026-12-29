@@ -8,8 +8,8 @@ use fa_types::PrototypeRegistry;
 use serde::{Deserialize, Serialize};
 use spark_ecs::World;
 use spark_engine::{
-    AppExit, NativeGamePlugin, RenderFrame2d, RustPhase, SparkRuntime, SystemContext, SystemOrder,
-    UiBuffer2d,
+    AppExit, FrameReport, NativeGamePlugin, RenderFrame2d, RustPhase, SparkRuntime, SystemContext,
+    SystemOrder, UiBuffer2d,
 };
 use spark_input::{Key, MouseBtn};
 use spark_renderer::{DrawList, TextureId, UiRenderBatch};
@@ -22,7 +22,7 @@ use crate::sim::{Dir, FactorySim, TILE};
 
 /// 逻辑频率：60Hz 固定步，由 SparkRuntime 的 FrameLoopConfig 驱动。
 pub const LOGIC_HZ: u32 = 60;
-/// 单墙钟帧最多运行的固定子步数；覆盖运行时 0.25s 帧上限内的 15 步并留余量。
+/// 单墙钟帧最多运行的固定子步数；超出按运行时策略丢弃整步并显式写入时钟报告。
 pub const MAX_SUBSTEPS: u32 = 16;
 pub const LOGIC_STEP_SECONDS: f32 = 1.0 / LOGIC_HZ as f32;
 
@@ -537,6 +537,9 @@ fn factorio_probe(ctx: &mut SystemContext<'_>) {
         mouse_right_down: actions.mouse_right_down,
     };
     let mut report = probe.0.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(clock) = ctx.world.resources.get::<FrameReport>().copied() {
+        report.record_clock(&clock);
+    }
     report.record_frame(
         ctx.screen_w,
         ctx.screen_h,

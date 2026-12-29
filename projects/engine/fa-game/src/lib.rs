@@ -12,6 +12,7 @@ mod app;
 mod assets;
 mod capability;
 mod capture;
+mod clock;
 mod desktop;
 mod export;
 mod install;
@@ -37,6 +38,7 @@ pub use crate::capture::{
     PixelRect, RENDER_PACKET_SCHEMA, RenderPacket, RenderQuad, RenderTexQuad, RenderTexture,
     RenderText, prepare_render_frame,
 };
+pub use crate::clock::ClockReport;
 pub use crate::desktop::{
     DesktopProbe, DesktopReport, FrameViewport, PanReport, ViewportChange,
 };
@@ -172,7 +174,7 @@ pub fn run_emulate_observed(
             clear_color: [0.08, 0.09, 0.11, 1.0],
         },
         runtime,
-        FrameLoopConfig::fixed(LOGIC_STEP_SECONDS, MAX_SUBSTEPS),
+        FrameLoopConfig::fixed_hz(LOGIC_HZ, MAX_SUBSTEPS),
     )
     .map_err(|e| e.to_string());
 

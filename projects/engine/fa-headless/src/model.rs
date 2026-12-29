@@ -2,13 +2,14 @@
 
 use std::collections::BTreeMap;
 
+use fa_game::ClockReport;
 use serde::{Deserialize, Serialize};
 
 pub const REPORT_SCHEMA: &str = "factorio.headless.report/v1";
 pub const RUN_RECORD_SCHEMA: &str = "factorio.headless.recording/v1";
 pub const PRODUCT_NAME: &str = "factorio";
-/// 锁定工作区旧 SparkleEngine 精确修订；与 Cargo.lock 中 git rev 一致。
-pub const SPARK_ENGINE_REV: &str = "375e4c29df9c075043ff19e72e7f667c2839d92a";
+/// 锁定升级后的 SparkleEngine 精确修订；与 Cargo.lock 中 git rev 一致。
+pub const SPARK_ENGINE_REV: &str = "9f804f21805fcca45ee494f0c3ca503b65e7ef2a";
 
 pub fn product_version() -> String {
     format!("fa-game@{}", env!("CARGO_PKG_VERSION"))
@@ -203,6 +204,9 @@ pub struct CaseReport {
     pub seed: u64,
     pub time_series: TimeSeries,
     pub time_series_ns: Vec<u64>,
+    /// SparkleEngine 运行时整数纳秒时钟的显式规划累计报告。
+    #[serde(default)]
+    pub clock: ClockReport,
     pub logical_steps: u64,
     pub tick: u64,
     pub systems: BTreeMap<String, u64>,

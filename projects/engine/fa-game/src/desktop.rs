@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use spark_input::{Key, MouseBtn};
 
+use crate::clock::ClockReport;
+
 /// 桌面窗口会话标记；仅真实窗口入口插入。
 #[derive(Debug, Default)]
 pub struct DesktopGate;
@@ -77,6 +79,8 @@ pub struct DesktopReport {
     /// 实际被产品层消费的动作次数（失焦与失焦残留按住不计）。
     pub actions: BTreeMap<String, u64>,
     pub pan: PanReport,
+    /// SparkleEngine 运行时整数纳秒时钟的显式规划累计报告。
+    pub clock: ClockReport,
     pub error: Option<String>,
     #[serde(skip)]
     last_focus: Option<bool>,
@@ -108,6 +112,7 @@ impl Default for DesktopReport {
             focus_losses: 0,
             actions: BTreeMap::new(),
             pan: PanReport::default(),
+            clock: ClockReport::default(),
             error: None,
             last_focus: None,
         }
@@ -122,6 +127,11 @@ impl DesktopReport {
             error: Some(error.into()),
             ..Self::default()
         }
+    }
+
+    /// 记录一帧运行时时钟规划报告（同一墙钟帧多子步的重复观测由 `ClockReport` 去重）。
+    pub fn record_clock(&mut self, report: &spark_engine::FrameReport) {
+        self.clock.record(report);
     }
 
     /// 记录一帧。`focused` 是产品层前台判定结果；`actions` 是本帧实际动作。
