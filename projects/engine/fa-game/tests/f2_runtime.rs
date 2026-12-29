@@ -2,8 +2,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use fa_game::{
-    DesktopProbe, LOGIC_HZ, MAX_SUBSTEPS, PresentationState, RegistryState, SimulationState,
-    create_runtime, create_runtime_with_probe,
+    DesktopProbe, LOGIC_HZ, MAX_SUBSTEPS, ObservedDesktopHost, PresentationState, RegistryState,
+    SimulationState, create_runtime, create_runtime_with_probe,
 };
 use spark_engine::{FrameLoopConfig, RuntimeHost2d, UiBuffer2d};
 use spark_input::{ButtonState, Input, Key, MouseBtn};
@@ -21,6 +21,19 @@ fn new_host(name: &str) -> (RuntimeHost2d, std::path::PathBuf) {
 }
 
 fn simulate_ns(host: &mut RuntimeHost2d, dt_ns: u64, input: &Input) {
+    let frame = FrameCtx {
+        input,
+        dt: dt_ns as f32 / 1_000_000_000.0,
+        dt_ns,
+        screen_w: 1280.0,
+        screen_h: 720.0,
+        dpi_scale: 1.0,
+        timing: Default::default(),
+    };
+    host.simulate(&frame);
+}
+
+fn simulate_observed_ns(host: &mut ObservedDesktopHost, dt_ns: u64, input: &Input) {
     let frame = FrameCtx {
         input,
         dt: dt_ns as f32 / 1_000_000_000.0,
@@ -126,11 +139,12 @@ fn desktop_probe_accumulates_clock_report_once_per_wall_frame_across_substeps() 
     let registry = support::synthetic_registry(&root);
     let probe = DesktopProbe::new();
     let (runtime, _) = create_runtime_with_probe(root, registry, false, Some(probe.clone()));
-    let mut host = RuntimeHost2d::new(runtime, FrameLoopConfig::fixed_hz(LOGIC_HZ, MAX_SUBSTEPS));
+    let host = RuntimeHost2d::new(runtime, FrameLoopConfig::fixed_hz(LOGIC_HZ, MAX_SUBSTEPS));
+    let mut host = ObservedDesktopHost::new(host, probe.clone());
     let input = Input::default();
 
-    // 30fps 的一帧拆成 2 个逻辑子步：桌面探针在每个子步被调用，但时钟报告只能计 1 个墙钟帧。
-    simulate_ns(&mut host, 33_333_334, &input);
+    // 30fps 的一帧拆成 2 个逻辑子步：桌面泵每个墙钟帧只从 runtime 的 last_report 记录一次。
+    simulate_observed_ns(&mut host, 33_333_334, &input);
     let first = probe.snapshot();
     assert_eq!(first.clock.frames, 1);
     assert_eq!(first.clock.executed_steps_total, 2);
@@ -138,7 +152,7 @@ fn desktop_probe_accumulates_clock_report_once_per_wall_frame_across_substeps() 
     assert_eq!(first.clock.truncated_frames, 0);
 
     // 超限墙钟帧显式记录上限、截断、丢弃整步、亚步余量与策略。
-    simulate_ns(&mut host, 1_010_000_000, &input);
+    simulate_observed_ns(&mut host, 1_010_000_000, &input);
     let second = probe.snapshot();
     assert_eq!(second.clock.frames, 2);
     assert_eq!(second.clock.executed_steps_total, 18);
@@ -150,6 +164,17 @@ fn desktop_probe_accumulates_clock_report_once_per_wall_frame_across_substeps() 
     assert_eq!(second.clock.last_frame_steps, 16);
     assert_eq!(second.clock.last_remainder_ns, 10_000_000);
     assert_eq!(second.clock.drop_policy, "drop_excess_whole_steps");
+
+    // 零步墙钟帧不触发任何逻辑系统，桌面泵仍必须直接观察运行时报告。
+    simulate_observed_ns(&mut host, 1_000_000, &input);
+    let third = probe.snapshot();
+    assert_eq!(third.clock.frames, 3);
+    assert_eq!(third.clock.zero_step_frames, 1);
+    assert_eq!(third.clock.executed_steps_total, 18);
+    assert_eq!(third.clock.requested_steps_total, 62);
+    assert_eq!(third.clock.last_frame_requested_steps, 0);
+    assert_eq!(third.clock.last_frame_steps, 0);
+    assert_eq!(third.clock.last_remainder_ns, 11_000_000);
 }
 
 #[test]

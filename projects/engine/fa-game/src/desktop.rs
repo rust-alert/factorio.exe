@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
+use spark_engine::{FrameReport, RuntimeHost2d};
 use spark_input::{Key, MouseBtn};
+use spark_renderer::{DrawList, FrameCtx, UiRenderBatch, WindowPump2d};
 
 use crate::clock::ClockReport;
 
@@ -38,6 +40,66 @@ impl DesktopProbe {
         report.status = "failed".into();
         report.stage = stage.into();
         report.error = Some(error.into());
+    }
+
+    /// 记录运行时显式上报的一帧规划结果；必须在每个墙钟帧调用（含零步帧）。
+    pub fn record_clock(&self, report: &FrameReport) {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .record_clock(report);
+    }
+}
+
+/// 桌面运行时泵：把每帧的 [`FrameReport`] 在运行时 `simulate` 之后交给桌面诊断。
+///
+/// 逻辑系统只在存在固定子步时执行，不能用来观察零步墙钟帧；这里直接读取
+/// [`RuntimeHost2d::frame_loop`] 的 `last_report()`，让桌面报告与 Headless
+/// 同样按墙钟帧累计运行时报告，不在产品侧自行补算时间。
+pub struct ObservedDesktopHost {
+    host: RuntimeHost2d,
+    probe: DesktopProbe,
+}
+
+impl ObservedDesktopHost {
+    pub fn new(host: RuntimeHost2d, probe: DesktopProbe) -> Self {
+        Self { host, probe }
+    }
+
+    pub fn host(&self) -> &RuntimeHost2d {
+        &self.host
+    }
+
+    pub fn host_mut(&mut self) -> &mut RuntimeHost2d {
+        &mut self.host
+    }
+}
+
+impl WindowPump2d for ObservedDesktopHost {
+    fn simulate(&mut self, frame: &FrameCtx<'_>) {
+        self.host.simulate(frame);
+        let report = self.host.frame_loop().last_report();
+        self.probe.record_clock(&report);
+    }
+
+    fn present_world(&mut self, draw: &mut DrawList) {
+        self.host.present_world(draw);
+    }
+
+    fn present_ui(&mut self, ui: &mut UiRenderBatch) {
+        self.host.present_ui(ui);
+    }
+
+    fn should_exit(&self) -> bool {
+        self.host.should_exit()
+    }
+
+    fn cursor_visible(&self) -> bool {
+        self.host.cursor_visible()
+    }
+
+    fn cursor_grab(&self) -> bool {
+        self.host.cursor_grab()
     }
 }
 

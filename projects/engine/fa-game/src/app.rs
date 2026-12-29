@@ -8,8 +8,8 @@ use fa_types::PrototypeRegistry;
 use serde::{Deserialize, Serialize};
 use spark_ecs::World;
 use spark_engine::{
-    AppExit, FrameReport, NativeGamePlugin, RenderFrame2d, RustPhase, SparkRuntime, SystemContext,
-    SystemOrder, UiBuffer2d,
+    AppExit, NativeGamePlugin, RenderFrame2d, RustPhase, SparkRuntime, SystemContext, SystemOrder,
+    UiBuffer2d,
 };
 use spark_input::{Key, MouseBtn};
 use spark_renderer::{DrawList, TextureId, UiRenderBatch};
@@ -537,9 +537,6 @@ fn factorio_probe(ctx: &mut SystemContext<'_>) {
         mouse_right_down: actions.mouse_right_down,
     };
     let mut report = probe.0.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(clock) = ctx.world.resources.get::<FrameReport>().copied() {
-        report.record_clock(&clock);
-    }
     report.record_frame(
         ctx.screen_w,
         ctx.screen_h,

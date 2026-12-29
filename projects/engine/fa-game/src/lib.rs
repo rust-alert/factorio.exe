@@ -23,7 +23,7 @@ mod sprite;
 
 use std::path::{Path, PathBuf};
 
-use spark_engine::{FrameLoopConfig, run_runtime_with};
+use spark_engine::{FrameLoopConfig, RuntimeHost2d, run_runtime_with, run_window_2d};
 use spark_renderer::WindowConfig;
 
 pub use crate::app::{
@@ -40,7 +40,7 @@ pub use crate::capture::{
 };
 pub use crate::clock::ClockReport;
 pub use crate::desktop::{
-    DesktopProbe, DesktopReport, FrameViewport, PanReport, ViewportChange,
+    DesktopProbe, DesktopReport, FrameViewport, ObservedDesktopHost, PanReport, ViewportChange,
 };
 pub use crate::export::{extract_content, unpack_content};
 pub use crate::install::{
@@ -166,17 +166,20 @@ pub fn run_emulate_observed(
         "原型能力分级完成（supported 仅表示已通过本运行时预检与表现资源校验）"
     );
 
-    let run_result = run_runtime_with(
-        WindowConfig {
-            title: "Factorio (Rust rewrite)".into(),
-            width: 1280,
-            height: 720,
-            clear_color: [0.08, 0.09, 0.11, 1.0],
-        },
-        runtime,
-        FrameLoopConfig::fixed_hz(LOGIC_HZ, MAX_SUBSTEPS),
-    )
-    .map_err(|e| e.to_string());
+    let window = WindowConfig {
+        title: "Factorio (Rust rewrite)".into(),
+        width: 1280,
+        height: 720,
+        clear_color: [0.08, 0.09, 0.11, 1.0],
+    };
+    let loop_config = FrameLoopConfig::fixed_hz(LOGIC_HZ, MAX_SUBSTEPS);
+    let run_result = match probe.clone() {
+        Some(probe) => {
+            let host = RuntimeHost2d::new(runtime.with_loop_config(loop_config.clone()), loop_config);
+            run_window_2d(window, ObservedDesktopHost::new(host, probe)).map_err(|e| e.to_string())
+        }
+        None => run_runtime_with(window, runtime, loop_config).map_err(|e| e.to_string()),
+    };
 
     let mut report = probe.as_ref().map(DesktopProbe::snapshot);
     let outcome = match run_result {
