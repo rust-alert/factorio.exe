@@ -113,15 +113,24 @@ impl FactorioJsHost {
     /// `prototype_count()` 为本次数据阶段真实原型数；任何失败都会把状态置为
     /// `failed` 并清空计数。
     pub fn emulate(&self, path: &str) -> Result<(), String> {
+        self.emulate_with_report(path, None)
+    }
+
+    /// 与 [`emulate`](Self::emulate) 相同，可选写出桌面会话报告。
+    pub fn emulate_with_report(
+        &self,
+        path: &str,
+        report_path: Option<&str>,
+    ) -> Result<(), String> {
         let root = PathBuf::from(path);
-        if let Err(err) = validate_original_install(&root) {
-            self.lock_session().fail(err.clone());
-            return Err(err);
-        }
         self.lock_session().begin(root.clone());
 
+        let mut options = EmulateOptions::new(root);
+        if let Some(report) = report_path {
+            options = options.with_report(report);
+        }
         let state = Arc::clone(&self.session);
-        let outcome = run_emulate_observed(EmulateOptions::new(root), move |summary| {
+        let outcome = run_emulate_observed(options, move |summary| {
             let mut s = state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());

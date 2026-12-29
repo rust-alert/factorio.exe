@@ -104,6 +104,14 @@ impl JsFactorioHost {
         self.inner.emulate(&path).map_err(Error::new)
     }
 
+    /// `emulate` 并写出可选桌面会话报告。
+    #[method]
+    fn emulate_with_report(&self, path: String, report_path: Option<String>) -> Result<()> {
+        self.inner
+            .emulate_with_report(&path, report_path.as_deref())
+            .map_err(Error::new)
+    }
+
     /// 复制 PNG。
     #[method]
     fn unpack(&self, path: String, out: String, only: Vec<String>) -> Result<String> {

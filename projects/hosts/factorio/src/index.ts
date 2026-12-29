@@ -1,4 +1,7 @@
+import { createHash } from "node:crypto";
+import { readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
+import path from "node:path";
 
 import {
     detectNativePlatformPackage,
@@ -69,6 +72,8 @@ export interface FactorioHostBindings {
     validatePath(path: string): void;
     /** 阻塞至窗口关闭。`path` 必须是 Factorio 安装根。 */
     emulate(path: string): void;
+    /** 阻塞至窗口关闭，并写出可选桌面会话报告（`factorio.desktop.report/v1`）。 */
+    emulateWithReport(path: string, reportPath?: string): void;
     /** 复制 PNG。`out` 必须在仓库和安装目录之外。 */
     unpack(path: string, out: string, only: string[]): string;
     /** 校验并写出 PNG。 */
@@ -86,6 +91,7 @@ interface RawAddonHost {
     sessionState(): SessionState;
     validatePath(path: string): void;
     emulate(path: string): void;
+    emulateWithReport(path: string, reportPath?: string): void;
     unpack(path: string, out: string, only: string[]): string;
     extract(path: string, out: string, only: string[]): string;
     headless(caseId: string, seed: number, installRoot?: string): string;
@@ -132,6 +138,8 @@ function bindHost(host: RawAddonHost): FactorioHostBindings {
         },
         validatePath: (path) => host.validatePath(path),
         emulate: (path) => host.emulate(path),
+        emulateWithReport: (path, reportPath) =>
+            host.emulateWithReport(path, reportPath),
         unpack: (path, out, only) => host.unpack(path, out, only),
         extract: (path, out, only) => host.extract(path, out, only),
         headless: (caseId, seed, installRoot) =>
@@ -166,4 +174,89 @@ export function loadFactorio(options: LoadOptions = {}): FactorioHostBindings {
 
 export function currentNativePackage() {
     return detectNativePlatformPackage();
+}
+
+/** 平台包构建时写入的身份信息（可选；旧制品可能没有）。 */
+export interface NativeBuildInfo {
+    package?: string;
+    triple?: string;
+    rustHost?: string;
+    profile?: string;
+    binary?: string;
+    bytes?: number;
+    sha256?: string;
+}
+
+/** 实际加载的原生制品身份。 */
+export interface NativeIdentity {
+    packageName: string;
+    triple: string;
+    binary: string;
+    /** 解析并加载的绝对路径。 */
+    path: string;
+    realPath: string;
+    loaded: boolean;
+    bytes: number;
+    sha256: string;
+    packageVersion: string;
+    hostVersion: string;
+    nodeVersion: string;
+    napiVersion: string;
+    platform: string;
+    arch: string;
+    buildInfo?: NativeBuildInfo;
+}
+
+function readJsonFile<T>(file: string): T | undefined {
+    try {
+        return JSON.parse(readFileSync(file, "utf8")) as T;
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * 加载当前平台原生绑定并返回实际加载路径、摘要、版本与 ABI 身份。
+ * 先调用 `loadFactorio`，并以 Node 模块缓存确认该路径已被真正加载。
+ */
+export function nativeIdentity(options: LoadOptions = {}): NativeIdentity {
+    const host = loadFactorio(options);
+    const resolved = resolveNative(options);
+    const absolute = path.resolve(resolved.path);
+    let realPath = absolute;
+    try {
+        realPath = realpathSync.native(absolute);
+    } catch {
+        /* 保留解析路径 */
+    }
+    const normalized = (p: string) => path.resolve(p).toLowerCase();
+    const loaded = Object.keys(nodeRequire.cache).some(
+        (key) => normalized(key) === normalized(absolute),
+    );
+    const bytes = readFileSync(absolute);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const packageDir = path.dirname(absolute);
+    const platformPkg = readJsonFile<{ version?: string }>(
+        path.join(packageDir, "package.json"),
+    );
+    const buildInfo = readJsonFile<NativeBuildInfo>(
+        path.join(packageDir, "build-info.json"),
+    );
+    return {
+        packageName: resolved.packageName,
+        triple: resolved.triple,
+        binary: resolved.binary,
+        path: absolute,
+        realPath,
+        loaded,
+        bytes: bytes.byteLength,
+        sha256,
+        packageVersion: platformPkg?.version ?? "unknown",
+        hostVersion: host.info().version,
+        nodeVersion: process.version,
+        napiVersion: process.versions.napi ?? "unknown",
+        platform: process.platform,
+        arch: process.arch,
+        ...(buildInfo ? { buildInfo } : {}),
+    };
 }

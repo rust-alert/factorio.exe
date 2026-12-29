@@ -150,6 +150,23 @@ fn pause_toggle_edge_is_consumed_once_across_substeps_and_pause_freezes_ticks() 
 }
 
 #[test]
+fn short_press_within_one_frame_is_consumed_once_across_substeps() {
+    let (mut host, _) = new_host("f2-short-press");
+    let mut input = Input::default();
+    input.begin_frame();
+    input.on_key(Key::Space, ButtonState::Pressed);
+    input.on_key(Key::Space, ButtonState::Released);
+    // 同一帧内按下并抬起且被拆成两个固定子步：翻转暂停只能发生一次。
+    simulate(&mut host, 1.0 / 30.0, &input);
+    assert!(state(&host).paused);
+    assert_eq!(state(&host).committed_steps, 0);
+
+    input.begin_frame();
+    simulate(&mut host, 1.0 / 60.0, &input);
+    assert!(state(&host).paused, "下一帧不得重复消费同一按下沿");
+}
+
+#[test]
 fn placement_input_becomes_intent_and_commits_once_in_fixed_phase() {
     let (mut host, _) = new_host("f2-placement");
     let mut input = Input::default();

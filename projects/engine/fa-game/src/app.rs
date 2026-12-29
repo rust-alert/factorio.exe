@@ -16,6 +16,7 @@ use spark_renderer::{DrawList, TextureId, UiRenderBatch};
 
 use crate::assets::TextureCache;
 use crate::capability::{CapabilityCatalog, HOTBAR_SLOTS, PlaceableItem};
+use crate::desktop::{DesktopGate, DesktopInputFilter, DesktopProbe, FrameActions};
 use crate::render::SpriteCatalog;
 use crate::sim::{Dir, FactorySim, TILE};
 
@@ -121,6 +122,9 @@ pub struct PresentationState {
 pub struct InputEdgeState {
     keys: HashSet<Key>,
     mouse: HashSet<MouseBtn>,
+    /// 本帧 `Input::key_pressed` 已消费的键（同一帧多个固定子步只生效一次）。
+    pressed_keys: HashSet<Key>,
+    pressed_mouse: HashSet<MouseBtn>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -163,6 +167,16 @@ pub fn create_runtime(
     registry: PrototypeRegistry,
     boot_world: bool,
 ) -> (SparkRuntime, CapabilityCatalog) {
+    create_runtime_with_probe(install_root, registry, boot_world, None)
+}
+
+/// 与 [`create_runtime`] 相同，可选接入桌面窗口诊断探针。
+pub fn create_runtime_with_probe(
+    install_root: PathBuf,
+    registry: PrototypeRegistry,
+    boot_world: bool,
+    probe: Option<DesktopProbe>,
+) -> (SparkRuntime, CapabilityCatalog) {
     let mut sim = FactorySim::new(install_root.clone(), &registry);
     if boot_world {
         sim.build_starter_world();
@@ -197,6 +211,11 @@ pub fn create_runtime(
     runtime.insert_resource(PlacementQueue::default());
     runtime.insert_resource(capability.clone());
     runtime.insert_resource(SystemTrace::default());
+    if let Some(probe) = probe {
+        runtime.insert_resource(DesktopGate);
+        runtime.insert_resource(DesktopInputFilter::default());
+        runtime.insert_resource(probe);
+    }
     runtime.register_native(&FactorioNativePlugin);
     (runtime, capability)
 }
@@ -266,6 +285,20 @@ impl NativeGamePlugin for FactorioNativePlugin {
             factorio_intent,
         );
         runtime.add_system_ctx_with_order(
+            RustPhase::PreUpdate,
+            "factorio_probe",
+            SystemOrder {
+                after: vec!["native/factorio_view"],
+                reads: vec![
+                    "factorio.input.actions",
+                    "factorio.view.state",
+                    "factorio.input.focus",
+                ],
+                ..SystemOrder::default()
+            },
+            factorio_probe,
+        );
+        runtime.add_system_ctx_with_order(
             RustPhase::FixedUpdate,
             "factorio_authority",
             authority_order,
@@ -310,58 +343,144 @@ fn factorio_input(ctx: &mut SystemContext<'_>) {
         .remove::<InputEdgeState>()
         .unwrap_or_default();
     let input = &ctx.input;
-    let key_pressed = |key: Key| input.key_down(key) && !edges.keys.contains(&key);
-    let mouse_left_down = input.mouse_down(MouseBtn::Left);
-    let mouse_right_down = input.mouse_down(MouseBtn::Right);
-    let mouse_left_pressed = mouse_left_down && !edges.mouse.contains(&MouseBtn::Left);
+    let desktop_enabled = ctx.world.resources.get::<DesktopGate>().is_some();
 
-    let pan_x = ((input.key_down(Key::D) || input.key_down(Key::Right)) as i32
-        - (input.key_down(Key::A) || input.key_down(Key::Left)) as i32) as f32;
-    let pan_y = ((input.key_down(Key::S) || input.key_down(Key::Down)) as i32
-        - (input.key_down(Key::W) || input.key_down(Key::Up)) as i32) as f32;
-    let select = [
-        Key::Digit1,
-        Key::Digit2,
-        Key::Digit3,
-        Key::Digit4,
-        Key::Digit5,
-        Key::Digit6,
-        Key::Digit7,
-        Key::Digit8,
-        Key::Digit9,
-    ]
-    .into_iter()
-    .position(|key| key_pressed(key));
-
-    let actions = InputActions {
-        pan_x,
-        pan_y,
-        zoom_wheel: input.wheel(),
-        select,
-        rotate: key_pressed(Key::R),
-        recenter: key_pressed(Key::Q),
-        toggle_pause: key_pressed(Key::Space),
-        single_step: key_pressed(Key::F2),
-        exit: key_pressed(Key::Escape),
-        mouse_left_pressed,
-        mouse_left_down,
-        mouse_right_down,
-        mouse_screen: input.mouse_pos(),
+    let make_actions = |edges: &mut InputEdgeState,
+                        key_down: &dyn Fn(Key) -> bool,
+                        key_pressed_raw: &dyn Fn(Key) -> bool,
+                        key_blocked: &dyn Fn(Key) -> bool,
+                        mouse_left_down: bool,
+                        mouse_left_pressed_raw: bool,
+                        mouse_left_blocked: bool,
+                        mouse_right_down: bool|
+     -> InputActions {
+        let key_pressed = |key: Key| {
+            (key_down(key) && !edges.keys.contains(&key))
+                || (key_pressed_raw(key)
+                    && !key_blocked(key)
+                    && !edges.pressed_keys.contains(&key))
+        };
+        let mouse_left_pressed = (mouse_left_down && !edges.mouse.contains(&MouseBtn::Left))
+            || (mouse_left_pressed_raw
+                && !mouse_left_blocked
+                && !edges.pressed_mouse.contains(&MouseBtn::Left));
+        let pan_x = ((key_down(Key::D) || key_down(Key::Right)) as i32
+            - (key_down(Key::A) || key_down(Key::Left)) as i32) as f32;
+        let pan_y = ((key_down(Key::S) || key_down(Key::Down)) as i32
+            - (key_down(Key::W) || key_down(Key::Up)) as i32) as f32;
+        let select = [
+            Key::Digit1,
+            Key::Digit2,
+            Key::Digit3,
+            Key::Digit4,
+            Key::Digit5,
+            Key::Digit6,
+            Key::Digit7,
+            Key::Digit8,
+            Key::Digit9,
+        ]
+        .into_iter()
+        .position(|key| key_pressed(key));
+        let actions = InputActions {
+            pan_x,
+            pan_y,
+            zoom_wheel: input.wheel(),
+            select,
+            rotate: key_pressed(Key::R),
+            recenter: key_pressed(Key::Q),
+            toggle_pause: key_pressed(Key::Space),
+            single_step: key_pressed(Key::F2),
+            exit: key_pressed(Key::Escape),
+            mouse_left_pressed,
+            mouse_left_down,
+            mouse_right_down,
+            mouse_screen: input.mouse_pos(),
+        };
+        edges.keys.clear();
+        for key in TRACKED_KEYS {
+            if key_down(key) {
+                edges.keys.insert(key);
+            }
+        }
+        edges.mouse.clear();
+        if mouse_left_down {
+            edges.mouse.insert(MouseBtn::Left);
+        }
+        if mouse_right_down {
+            edges.mouse.insert(MouseBtn::Right);
+        }
+        edges
+            .pressed_keys
+            .retain(|key| key_pressed_raw(*key));
+        for key in TRACKED_KEYS {
+            if key_pressed_raw(key) {
+                edges.pressed_keys.insert(key);
+            }
+        }
+        edges
+            .pressed_mouse
+            .retain(|button| *button == MouseBtn::Left && mouse_left_pressed_raw);
+        if mouse_left_pressed_raw {
+            edges.pressed_mouse.insert(MouseBtn::Left);
+        }
+        actions
     };
 
-    edges.keys.clear();
-    for key in TRACKED_KEYS {
-        if input.key_down(key) {
-            edges.keys.insert(key);
-        }
-    }
-    edges.mouse.clear();
-    if mouse_left_down {
-        edges.mouse.insert(MouseBtn::Left);
-    }
-    if mouse_right_down {
-        edges.mouse.insert(MouseBtn::Right);
-    }
+    let (actions, focused) = if desktop_enabled {
+        let raw_focus = crate::desktop::is_foreground();
+        let mut filter = ctx
+            .world
+            .resources
+            .remove::<DesktopInputFilter>()
+            .unwrap_or_default();
+        let focused = filter.update(raw_focus, input);
+        let actions = {
+            let key_down = |key: Key| filter.key_down(input, key, focused);
+            let key_pressed_raw = |key: Key| focused && input.key_pressed(key);
+            let key_blocked = |key: Key| filter.is_key_blocked(key);
+            let mouse_left_down = filter.mouse_down(input, MouseBtn::Left, focused);
+            let mouse_left_pressed_raw = focused && input.mouse_pressed(MouseBtn::Left);
+            let mouse_left_blocked = filter.is_mouse_blocked(MouseBtn::Left);
+            let mouse_right_down = filter.mouse_down(input, MouseBtn::Right, focused);
+            let mut actions = make_actions(
+                &mut edges,
+                &key_down,
+                &key_pressed_raw,
+                &key_blocked,
+                mouse_left_down,
+                mouse_left_pressed_raw,
+                mouse_left_blocked,
+                mouse_right_down,
+            );
+            if !focused {
+                actions.zoom_wheel = 0.0;
+            }
+            actions
+        };
+        ctx.world.resources.insert(filter);
+        (actions, focused)
+    } else {
+        let actions = {
+            let key_down = |key: Key| input.key_down(key);
+            let key_pressed_raw = |key: Key| input.key_pressed(key);
+            let key_blocked = |_key: Key| false;
+            let mouse_left_down = input.mouse_down(MouseBtn::Left);
+            let mouse_left_pressed_raw = input.mouse_pressed(MouseBtn::Left);
+            let mouse_right_down = input.mouse_down(MouseBtn::Right);
+            make_actions(
+                &mut edges,
+                &key_down,
+                &key_pressed_raw,
+                &key_blocked,
+                mouse_left_down,
+                mouse_left_pressed_raw,
+                false,
+                mouse_right_down,
+            )
+        };
+        (actions, true)
+    };
+    let _ = focused;
 
     for (name, active) in [
         ("toggle_pause", actions.toggle_pause),
@@ -380,6 +499,52 @@ fn factorio_input(ctx: &mut SystemContext<'_>) {
 
     ctx.world.resources.insert(actions);
     ctx.world.resources.insert(edges);
+}
+
+fn factorio_probe(ctx: &mut SystemContext<'_>) {
+    let Some(probe) = ctx.world.resources.get::<DesktopProbe>().cloned() else {
+        return;
+    };
+    let focused = ctx
+        .world
+        .resources
+        .get::<DesktopInputFilter>()
+        .map(DesktopInputFilter::current_focus)
+        .unwrap_or(true);
+    let actions = ctx
+        .world
+        .resources
+        .get::<InputActions>()
+        .cloned()
+        .unwrap_or_default();
+    let cam = ctx
+        .world
+        .resources
+        .get::<ViewState>()
+        .map(|view| (view.cam_x, view.cam_y))
+        .unwrap_or((0.0, 0.0));
+    let frame_actions = FrameActions {
+        pan_x: actions.pan_x,
+        pan_y: actions.pan_y,
+        zoom_wheel: actions.zoom_wheel,
+        select: actions.select,
+        rotate: actions.rotate,
+        recenter: actions.recenter,
+        toggle_pause: actions.toggle_pause,
+        single_step: actions.single_step,
+        exit: actions.exit,
+        mouse_left_pressed: actions.mouse_left_pressed,
+        mouse_right_down: actions.mouse_right_down,
+    };
+    let mut report = probe.0.lock().unwrap_or_else(|p| p.into_inner());
+    report.record_frame(
+        ctx.screen_w,
+        ctx.screen_h,
+        ctx.dpi_scale,
+        focused,
+        &frame_actions,
+        cam,
+    );
 }
 
 fn factorio_view(ctx: &mut SystemContext<'_>) {

@@ -13,6 +13,7 @@
     "main": "fa.win32-x64-msvc.node",
     "files": [
         "fa.win32-x64-msvc.node",
+        "build-info.json",
         "README.md"
     ],
     "preferUnplugged": true

@@ -12,6 +12,7 @@ mod app;
 mod assets;
 mod capability;
 mod capture;
+mod desktop;
 mod export;
 mod install;
 mod render;
@@ -27,7 +28,7 @@ use spark_renderer::WindowConfig;
 pub use crate::app::{
     HotbarState, InputActions, InputEdgeState, LOGIC_HZ, LOGIC_STEP_SECONDS, MAX_SUBSTEPS,
     PlacementIntent, PlacementQueue, PresentationState, RegistryState, RenderCtx, SimulationState,
-    SystemTrace, ViewState, create_runtime,
+    SystemTrace, ViewState, create_runtime, create_runtime_with_probe,
 };
 pub use crate::capability::{
     CapabilityCatalog, CapabilityCounts, CapabilityRecord, CapabilityState, PlaceableItem,
@@ -35,6 +36,9 @@ pub use crate::capability::{
 pub use crate::capture::{
     PixelRect, RENDER_PACKET_SCHEMA, RenderPacket, RenderQuad, RenderTexQuad, RenderTexture,
     RenderText, prepare_render_frame,
+};
+pub use crate::desktop::{
+    DesktopProbe, DesktopReport, FrameViewport, PanReport, ViewportChange,
 };
 pub use crate::export::{extract_content, unpack_content};
 pub use crate::install::{
@@ -54,14 +58,45 @@ pub use crate::sim::{
 pub struct EmulateOptions {
     /// 正版 Factorio 安装根目录（须含 `data/base` 与 `data/core`）。
     pub original_path: PathBuf,
+    /// 可选桌面会话报告（`factorio.desktop.report/v1` JSON）。
+    pub report_path: Option<PathBuf>,
 }
 
 impl EmulateOptions {
     pub fn new(original_path: impl Into<PathBuf>) -> Self {
         Self {
             original_path: original_path.into(),
+            report_path: None,
         }
     }
+
+    pub fn with_report(mut self, path: impl Into<PathBuf>) -> Self {
+        self.report_path = Some(path.into());
+        self
+    }
+}
+
+fn write_report(path: &Option<PathBuf>, report: &DesktopReport) -> Result<(), String> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("DESKTOP_REPORT_WRITE_FAILED: {}: {e}", parent.display()))?;
+        }
+    }
+    let json = serde_json::to_string_pretty(report)
+        .map_err(|e| format!("DESKTOP_REPORT_ENCODE_FAILED: {e}"))?;
+    std::fs::write(path, format!("{json}\n"))
+        .map_err(|e| format!("DESKTOP_REPORT_WRITE_FAILED: {}: {e}", path.display()))
+}
+
+fn write_failed_report(path: &Option<PathBuf>, stage: &str, error: &str) {
+    if path.is_none() {
+        return;
+    }
+    let _ = write_report(path, &DesktopReport::failed(stage, error));
 }
 
 /// 启动模拟窗口（阻塞至关闭）。
@@ -76,7 +111,10 @@ pub fn run_emulate_observed(
     opts: EmulateOptions,
     mut on_data_stage: impl FnMut(&DataStageSummary),
 ) -> Result<(), String> {
-    validate_original_install(&opts.original_path)?;
+    if let Err(err) = validate_original_install(&opts.original_path) {
+        write_failed_report(&opts.report_path, "validate", &err);
+        return Err(err);
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -87,7 +125,14 @@ pub fn run_emulate_observed(
 
     tracing::info!("{}", install::emulate_banner(&opts.original_path));
 
-    let registry = fa_core::run_data_stage(&opts.original_path).map_err(|e| e.to_string())?;
+    let registry = match fa_core::run_data_stage(&opts.original_path) {
+        Ok(registry) => registry,
+        Err(error) => {
+            let message = error.to_string();
+            write_failed_report(&opts.report_path, "data_stage", &message);
+            return Err(message);
+        }
+    };
     let summary = DataStageSummary {
         prototypes: registry.total_count(),
         items: registry.count_type("item"),
@@ -103,7 +148,13 @@ pub fn run_emulate_observed(
     );
     on_data_stage(&summary);
 
-    let (runtime, capability) = create_runtime(opts.original_path.clone(), registry, true);
+    let probe = opts.report_path.as_ref().map(|_| DesktopProbe::new());
+    let (runtime, capability) = create_runtime_with_probe(
+        opts.original_path.clone(),
+        registry,
+        true,
+        probe.clone(),
+    );
     tracing::info!(
         supported = capability.counts.supported,
         unsupported = capability.counts.unsupported,
@@ -113,7 +164,7 @@ pub fn run_emulate_observed(
         "原型能力分级完成（supported 仅表示已通过本运行时预检与表现资源校验）"
     );
 
-    run_runtime_with(
+    let run_result = run_runtime_with(
         WindowConfig {
             title: "Factorio (Rust rewrite)".into(),
             width: 1280,
@@ -123,7 +174,37 @@ pub fn run_emulate_observed(
         runtime,
         FrameLoopConfig::fixed(LOGIC_STEP_SECONDS, MAX_SUBSTEPS),
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string());
+
+    let mut report = probe.as_ref().map(DesktopProbe::snapshot);
+    let outcome = match run_result {
+        Ok(()) => match &report {
+            Some(report) if report.frames == 0 => {
+                Err("DESKTOP_STARTUP_FAILED: 窗口未完成首帧（未创建窗口或 GPU 初始化失败）".into())
+            }
+            _ => Ok(()),
+        },
+        Err(error) => Err(error),
+    };
+
+    if let Some(report) = report.as_mut() {
+        match &outcome {
+            Ok(()) => {
+                report.status = "completed".into();
+                report.stage = "completed".into();
+                report.error = None;
+            }
+            Err(error) => {
+                report.status = "failed".into();
+                report.stage = "desktop".into();
+                report.error = Some(error.clone());
+            }
+        }
+        if let Err(error) = write_report(&opts.report_path, report) {
+            return Err(error);
+        }
+    }
+    outcome
 }
 
 /// 校验路径是否为 Factorio 安装根。

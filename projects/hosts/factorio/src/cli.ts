@@ -3,7 +3,8 @@
  * 产品入口：
  *
  *   factorio validate --path <Factorio 安装根>
- *   factorio emulate  --path <Factorio 安装根>
+ *   factorio info [--json]
+ *   factorio emulate  --path <Factorio 安装根> [--report <文件>]
  *   factorio unpack   --path <安装根> --out <目录> [--only <子串>]
  *   factorio render   --case <FA-R01..FA-R11> --out <目录> [--path <安装根>]
  *   factorio extract  --path <安装根> --out <目录> [--only <子串>]
@@ -12,21 +13,21 @@
  */
 
 import { writeFileSync } from "node:fs";
-import { FactorioInstallError, loadFactorio, validateInstall } from "./index";
+import { FactorioInstallError, loadFactorio, nativeIdentity, validateInstall } from "./index";
 
 function usage(): never {
     console.error(`用法：
   factorio validate --path <Factorio 安装根>
+  factorio info [--json]
   factorio headless --case <FA-H01..FA-H12> [--seed N] [--path <安装根>] [--report <文件>]
   factorio render   --case <FA-R01..FA-R11> --out <目录> [--path <安装根>]
-  factorio emulate  --path <Factorio 安装根>
+  factorio emulate  --path <Factorio 安装根> [--report <桌面会话报告>]
   factorio unpack   --path <安装根> --out <目录> [--only <子串>]
   factorio extract  --path <安装根> --out <目录> [--only <子串>]
 
 须传入已安装且受支持的 Factorio 根目录（含 data/base、data/core，Windows 还需 bin/x64/factorio.exe）。
 本仓库不附带商业素材。unpack / extract 的 --out 必须在仓库和安装目录之外。
 不能用 cargo run 启动游戏。`);
-    process.exitCode = 2;
     throw new Error("usage");
 }
 
@@ -39,9 +40,15 @@ function takeValue(argv: string[], i: number, flag: string): string {
     return value;
 }
 
-function parsePath(argv: string[]): { path: string; out?: string; only: string[] } {
+function parsePath(argv: string[]): {
+    path: string;
+    out?: string;
+    only: string[];
+    report?: string;
+} {
     let original: string | undefined;
     let out: string | undefined;
+    let report: string | undefined;
     const only: string[] = [];
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
@@ -69,6 +76,22 @@ function parsePath(argv: string[]): { path: string; out?: string; only: string[]
             out = a.slice("--out=".length);
             continue;
         }
+        if (a === "--report") {
+            if (report !== undefined) {
+                console.error("重复指定 --report。");
+                usage();
+            }
+            report = takeValue(argv, ++i, a);
+            continue;
+        }
+        if (a.startsWith("--report=")) {
+            if (report !== undefined) {
+                console.error("重复指定 --report。");
+                usage();
+            }
+            report = a.slice("--report=".length);
+            continue;
+        }
         if (a === "--only") {
             only.push(takeValue(argv, ++i, a));
             continue;
@@ -84,7 +107,7 @@ function parsePath(argv: string[]): { path: string; out?: string; only: string[]
         console.error(`${original === undefined ? "缺少" : "空值"} --path（INSTALL_PATH_EMPTY）。`);
         usage();
     }
-    return { path: original.trim(), out: out?.trim(), only };
+    return { path: original.trim(), out: out?.trim(), only, report: report?.trim() };
 }
 
 function reportInstallError(error: unknown): never {
@@ -207,8 +230,40 @@ function runRender(argv: string[]) {
     }
 }
 
+function runInfo(argv: string[]) {
+    let json = false;
+    for (const a of argv) {
+        if (a === "--json") {
+            json = true;
+        } else {
+            console.error(`未知参数：${a}`);
+            usage();
+        }
+    }
+    const identity = nativeIdentity();
+    if (!identity.loaded) {
+        throw new Error(`原生插件未被 Node 模块缓存实际加载：${identity.path}`);
+    }
+    if (json) {
+        console.log(JSON.stringify(identity, null, 2));
+        return;
+    }
+    console.log(`宿主：@game-gpt/factorio ${identity.hostVersion}`);
+    console.log(`平台包：${identity.packageName}（${identity.triple}）`);
+    console.log(`实际加载：${identity.realPath}`);
+    console.log(`摘要：sha256:${identity.sha256}（${identity.bytes} 字节）`);
+    console.log(`运行时：Node ${identity.nodeVersion} / N-API ${identity.napiVersion} / ${identity.platform}-${identity.arch}`);
+    if (identity.buildInfo) {
+        console.log(`构建：${JSON.stringify(identity.buildInfo)}`);
+    }
+}
+
 function main() {
     const [command, ...rest] = process.argv.slice(2);
+    if (command === "info") {
+        runInfo(rest);
+        return;
+    }
     if (command === "headless") {
         runHeadless(rest);
         return;
@@ -225,16 +280,39 @@ function main() {
     ) {
         usage();
     }
-    let parsed: ReturnType<typeof parsePath>;
-    try {
-        parsed = parsePath(rest);
-    } catch (error) {
-        if (error instanceof Error && error.message === "usage") {
-            return;
-        }
-        throw error;
+    const parsed = parsePath(rest);
+    const { path, out, only, report } = parsed;
+    if (command !== "emulate" && report !== undefined) {
+        console.error(`${command} 不接受 --report。`);
+        usage();
     }
-    const { path, out, only } = parsed;
+    if (report !== undefined && report === "") {
+        console.error("--report 不能为空。");
+        usage();
+    }
+
+    // emulate 由宿主统一完成安装校验/数据阶段/桌面启动，错误阶段同时写入报告。
+    if (command === "emulate") {
+        if (out || only.length > 0) {
+            console.error("emulate 不接受 --out / --only。");
+            usage();
+        }
+        const host = loadFactorio();
+        console.log(`factorio emulate：安装根 ${path}`);
+        try {
+            if (report !== undefined) {
+                host.emulateWithReport(path, report);
+            } else {
+                host.emulate(path);
+            }
+        } catch (error) {
+            console.error(
+                `emulate 失败（数据阶段/桌面）：${error instanceof Error ? error.message : String(error)}`,
+            );
+            process.exitCode = 1;
+        }
+        return;
+    }
 
     let info: { root: string; version: string };
     try {
@@ -253,15 +331,6 @@ function main() {
     }
 
     const host = loadFactorio();
-    if (command === "emulate") {
-        if (out || only.length > 0) {
-            console.error("emulate 不接受 --out / --only。");
-            usage();
-        }
-        console.log(`factorio emulate：安装根 ${info.root}`);
-        host.emulate(info.root);
-        return;
-    }
     if (!out) {
         console.error("缺少 --out。解出的文件不能写进仓库。");
         usage();
@@ -276,6 +345,10 @@ function main() {
 try {
     main();
 } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
+    if (error instanceof Error && error.message === "usage") {
+        process.exitCode = 2;
+    } else {
+        console.error(error instanceof Error ? error.message : String(error));
+        process.exitCode = 1;
+    }
 }

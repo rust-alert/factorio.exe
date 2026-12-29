@@ -11,6 +11,7 @@
  *   - 平台包 `package.json` 的 name/os/cpu/main 与平台表一致。
  */
 
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -159,7 +160,7 @@ writeFileSync(
             os: plat.os,
             cpu: plat.cpu,
             main: binaryName,
-            files: [binaryName, "README.md"],
+            files: [binaryName, "build-info.json", "README.md"],
             preferUnplugged: true,
         },
         null,
@@ -176,13 +177,18 @@ writeFileSync(path.join(outDir, "README.md"), readme);
 
 const dest = path.join(outDir, binaryName);
 copyFileSync(artifact, dest);
+const binaryBytes = readFileSync(dest);
 const identity = {
     package: written.name,
+    version: written.version,
     triple: plat.triple,
     rustHost: host,
     profile,
+    binary: binaryName,
     artifact: path.relative(root, dest).replace(/\\/g, "/"),
     bytes: statSync(dest).size,
+    sha256: createHash("sha256").update(binaryBytes).digest("hex"),
 };
+writeFileSync(path.join(outDir, "build-info.json"), `${JSON.stringify(identity, null, 4)}\n`);
 console.log(`napi: ${artifact} → ${dest}`);
 console.log(`napi-identity: ${JSON.stringify(identity)}`);
