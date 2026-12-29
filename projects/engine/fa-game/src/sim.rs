@@ -10,6 +10,7 @@ use std::f32::consts::{PI, TAU};
 use std::path::PathBuf;
 
 use fa_types::{resolve_mod_path, Prototype, PrototypeRegistry};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::assets::{load_locale_names, resolve_icon};
@@ -20,7 +21,7 @@ pub const MIN_ITEM_GAP: f32 = 0.26;
 const BELT_REACH_TILES: f32 = 1.0;
 const DT_SEC: f32 = 1.0 / TPS;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Dir {
     North,
     East,
@@ -102,7 +103,7 @@ pub fn belt_curve_row(in_from: Dir, out: Dir) -> Option<usize> {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BeltItem {
     pub item: String,
     /// 0 = 左车道，1 = 右车道。
@@ -111,7 +112,7 @@ pub struct BeltItem {
     pub pos: f32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct InserterData {
     /// 摆角弧度：0 = 抓取方向，PI = 放置方向。
     pub angle: f32,
@@ -121,7 +122,7 @@ pub struct InserterData {
     pub holding: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DrillData {
     pub resource: String,
     pub mining_time: f32,
@@ -129,7 +130,7 @@ pub struct DrillData {
     pub progress: f32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entity {
     pub proto_type: String,
     pub name: String,
@@ -167,7 +168,7 @@ impl Entity {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RecipeInfo {
     pub name: String,
     pub categories: Vec<String>,
@@ -176,7 +177,7 @@ pub struct RecipeInfo {
     pub results: Vec<(String, u32)>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TerrainVariant {
     pub path: PathBuf,
     pub y_off: usize,
@@ -185,13 +186,13 @@ pub struct TerrainVariant {
     pub count: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ResourceCell {
     pub name: String,
     pub amount: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TreeInst {
     pub x: f32,
     pub y: f32,
@@ -293,10 +294,61 @@ pub enum PlacementRejection {
     MissingResource,
 }
 
+mod tile_keyed_usize {
+    use std::collections::HashMap;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        map: &HashMap<(i32, i32), usize>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut entries: Vec<((i32, i32), usize)> =
+            map.iter().map(|(key, value)| (*key, *value)).collect();
+        entries.sort_unstable_by_key(|entry| entry.0);
+        entries.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<HashMap<(i32, i32), usize>, D::Error> {
+        let entries = Vec::<((i32, i32), usize)>::deserialize(deserializer)?;
+        Ok(entries.into_iter().collect())
+    }
+}
+
+mod tile_keyed_resource {
+    use std::collections::HashMap;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::ResourceCell;
+
+    pub fn serialize<S: Serializer>(
+        map: &HashMap<(i32, i32), ResourceCell>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut entries: Vec<((i32, i32), ResourceCell)> =
+            map.iter().map(|(key, value)| (*key, value.clone())).collect();
+        entries.sort_unstable_by_key(|entry| entry.0);
+        entries.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<HashMap<(i32, i32), ResourceCell>, D::Error> {
+        let entries = Vec::<((i32, i32), ResourceCell)>::deserialize(deserializer)?;
+        Ok(entries.into_iter().collect())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FactorySim {
     pub install_root: PathBuf,
     pub entities: Vec<Option<Entity>>,
+    #[serde(with = "tile_keyed_usize")]
     pub tile_to_ent: HashMap<(i32, i32), usize>,
+    #[serde(with = "tile_keyed_resource")]
     pub resource_tiles: HashMap<(i32, i32), ResourceCell>,
     pub trees: Vec<TreeInst>,
     pub terrain_variants: HashMap<String, Vec<TerrainVariant>>,

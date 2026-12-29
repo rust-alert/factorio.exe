@@ -110,6 +110,15 @@ impl JsFactorioHost {
         self.inner.unpack(&path, &out, &only).map_err(Error::new)
     }
 
+    /// 产品级 Headless 用例（FA-H01–FA-H12）：返回 `factorio.headless.report/v1` JSON 字符串。
+    #[method]
+    fn headless(&self, case_id: String, seed: f64, install_root: Option<String>) -> Result<String> {
+        let seed = seed as u64;
+        self.inner
+            .headless(&case_id, seed, install_root.as_deref())
+            .map_err(Error::new)
+    }
+
     /// 校验并写出 PNG。
     #[method]
     fn extract(&self, path: String, out: String, only: Vec<String>) -> Result<String> {

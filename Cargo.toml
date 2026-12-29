@@ -19,6 +19,7 @@ readme = "readme.md"
 fa-types = { path = "projects/engine/fa-types" }
 fa-core = { path = "projects/engine/fa-core" }
 fa-game = { path = "projects/engine/fa-game" }
+fa-headless = { path = "projects/engine/fa-headless" }
 fa-napi = { path = "projects/bindings/fa-napi" }
 fa-wasm = { path = "projects/bindings/fa-wasm" }
 # Spark 走 git `dev`。本机 path 覆盖放在已 gitignore 的 `.cargo/config.toml`。

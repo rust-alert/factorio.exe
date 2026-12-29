@@ -1,0 +1,15 @@
+[package]
+name = "fa-headless"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+fa-core = { workspace = true }
+fa-game = { workspace = true }
+fa-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+spark-engine = { workspace = true }
+spark-input = { workspace = true }
+spark-renderer = { workspace = true }
+spark-types = { workspace = true }

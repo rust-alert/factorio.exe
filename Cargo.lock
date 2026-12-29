@@ -506,6 +506,7 @@ version = "0.0.0"
 dependencies = [
  "fa-core",
  "fa-types",
+ "serde",
  "serde_json",
  "spark-ecs",
  "spark-engine",
@@ -518,11 +519,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "fa-headless"
+version = "0.0.0"
+dependencies = [
+ "fa-core",
+ "fa-game",
+ "fa-types",
+ "serde",
+ "serde_json",
+ "spark-engine",
+ "spark-input",
+ "spark-renderer",
+ "spark-types",
+]
+
+[[package]]
 name = "fa-napi"
 version = "0.0.0"
 dependencies = [
  "fa-core",
  "fa-game",
+ "fa-headless",
+ "serde_json",
  "spark-types",
  "wae-napi",
 ]

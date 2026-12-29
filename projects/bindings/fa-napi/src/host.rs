@@ -148,6 +148,20 @@ impl FactorioJsHost {
         )
     }
 
+    /// 产品级 Headless 用例（FA-H01–FA-H12）：返回 `factorio.headless.report/v1` JSON。
+    ///
+    /// 不启动窗口、不占用 GPU、不派生子进程；`install_root` 仅 FA-H01 可选提供真实安装根。
+    pub fn headless(
+        &self,
+        case_id: &str,
+        seed: u64,
+        install_root: Option<&str>,
+    ) -> Result<String, String> {
+        let report =
+            fa_headless::run_case(case_id, seed, install_root.map(PathBuf::from).as_deref());
+        serde_json::to_string(&report).map_err(|e| format!("HEADLESS_REPORT_ENCODE: {e}"))
+    }
+
     /// 校验并复制 PNG。解码校验走 `spark-png`。
     pub fn extract(&self, path: &str, out: &str, only: &[String]) -> Result<String, String> {
         validate_original_install(PathBuf::from(path).as_path())?;
@@ -204,5 +218,17 @@ mod tests {
     fn info_matches_npm_package() {
         let info = FactorioJsHost::new().info();
         assert_eq!(info.npm_package, "@game-gpt/factorio");
+    }
+
+    #[test]
+    fn headless_runs_fa_h05_and_returns_json_report() {
+        let json = FactorioJsHost::new()
+            .headless("FA-H05", 105, None)
+            .expect("headless report");
+        let value: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+        assert_eq!(value["schema"], "factorio.headless.report/v1");
+        assert_eq!(value["status"], "passed");
+        assert_eq!(value["logical_steps"], 60);
+        assert_eq!(value["windows_created"], 0);
     }
 }

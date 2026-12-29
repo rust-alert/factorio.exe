@@ -26,7 +26,7 @@ use spark_renderer::WindowConfig;
 pub use crate::app::{
     HotbarState, InputActions, InputEdgeState, LOGIC_HZ, LOGIC_STEP_SECONDS, MAX_SUBSTEPS,
     PlacementIntent, PlacementQueue, PresentationState, RegistryState, RenderCtx, SimulationState,
-    ViewState, create_runtime,
+    SystemTrace, ViewState, create_runtime,
 };
 pub use crate::capability::{
     CapabilityCatalog, CapabilityCounts, CapabilityRecord, CapabilityState, PlaceableItem,
@@ -39,7 +39,10 @@ pub use crate::install::{
     validate_original_install,
 };
 pub use crate::session::{DataStageSummary, SessionState, SessionStatus};
-pub use crate::sim::{Dir, PlacementPlan, PlacementRejection};
+pub use crate::sim::{
+    BeltItem, Dir, DrillData, Entity, FactorySim, InserterData, PlacementPlan, PlacementRejection,
+    ResourceCell,
+};
 
 /// `factorio emulate --path` 的运行参数。
 #[derive(Debug, Clone)]

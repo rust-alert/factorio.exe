@@ -10,11 +10,13 @@
  * 窗口只由 emulate 打开。unpack / extract 不把文件写进本仓库。
  */
 
+import { writeFileSync } from "node:fs";
 import { FactorioInstallError, loadFactorio, validateInstall } from "./index";
 
 function usage(): never {
     console.error(`用法：
   factorio validate --path <Factorio 安装根>
+  factorio headless --case <FA-H01..FA-H12> [--seed N] [--path <安装根>] [--report <文件>]
   factorio emulate  --path <Factorio 安装根>
   factorio unpack   --path <安装根> --out <目录> [--only <子串>]
   factorio extract  --path <安装根> --out <目录> [--only <子串>]
@@ -91,8 +93,74 @@ function reportInstallError(error: unknown): never {
     throw error;
 }
 
+function runHeadless(argv: string[]) {
+    let caseId: string | undefined;
+    let seed = 1;
+    let installRoot: string | undefined;
+    let reportPath: string | undefined;
+    for (let i = 0; i < argv.length; i++) {
+        const a = argv[i];
+        if (a === "--case") {
+            caseId = takeValue(argv, ++i, a);
+            continue;
+        }
+        if (a.startsWith("--case=")) {
+            caseId = a.slice("--case=".length);
+            continue;
+        }
+        if (a === "--seed") {
+            seed = Number(takeValue(argv, ++i, a));
+            continue;
+        }
+        if (a.startsWith("--seed=")) {
+            seed = Number(a.slice("--seed=".length));
+            continue;
+        }
+        if (a === "--path" || a === "-p") {
+            installRoot = takeValue(argv, ++i, a);
+            continue;
+        }
+        if (a.startsWith("--path=")) {
+            installRoot = a.slice("--path=".length);
+            continue;
+        }
+        if (a === "--report") {
+            reportPath = takeValue(argv, ++i, a);
+            continue;
+        }
+        if (a.startsWith("--report=")) {
+            reportPath = a.slice("--report=".length);
+            continue;
+        }
+        console.error(`未知参数：${a}`);
+        usage();
+    }
+    if (!caseId || !caseId.trim()) {
+        console.error("缺少 --case（如 FA-H05）。");
+        usage();
+    }
+    if (!Number.isFinite(seed) || seed < 0 || !Number.isInteger(seed)) {
+        console.error("--seed 必须是非负整数。");
+        usage();
+    }
+    const host = loadFactorio();
+    const json = host.headless(caseId.trim(), seed, installRoot?.trim());
+    if (reportPath) {
+        writeFileSync(reportPath.trim(), `${json}\n`, "utf8");
+    }
+    console.log(json);
+    const report = JSON.parse(json) as { status?: string };
+    if (report.status !== "passed" && report.status !== "cancelled") {
+        process.exitCode = 1;
+    }
+}
+
 function main() {
     const [command, ...rest] = process.argv.slice(2);
+    if (command === "headless") {
+        runHeadless(rest);
+        return;
+    }
     if (
         command !== "validate" &&
         command !== "emulate" &&

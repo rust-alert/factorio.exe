@@ -1,10 +1,11 @@
 //! Factorio 客户端运行时装配：资源单一职责、输入意图、固定步提交与只读渲染。
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ops::Deref;
 use std::path::PathBuf;
 
 use fa_types::PrototypeRegistry;
+use serde::{Deserialize, Serialize};
 use spark_ecs::World;
 use spark_engine::{
     AppExit, NativeGamePlugin, RenderFrame2d, RustPhase, SparkRuntime, SystemContext, SystemOrder,
@@ -25,6 +26,7 @@ pub const MAX_SUBSTEPS: u32 = 16;
 pub const LOGIC_STEP_SECONDS: f32 = 1.0 / LOGIC_HZ as f32;
 
 /// 逻辑模拟权威：只由 FixedUpdate 系统推进。
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SimulationState {
     pub sim: FactorySim,
     pub paused: bool,
@@ -32,6 +34,25 @@ pub struct SimulationState {
     pub placement_intents: u64,
     pub placement_commits: u64,
     pub placement_rejections: u64,
+}
+
+/// 实际执行过的系统计数；供 Headless 报告与桌面诊断读取，不参与模拟判定。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemTrace {
+    pub executions: BTreeMap<String, u64>,
+    pub consumed_actions: BTreeMap<String, u64>,
+}
+
+fn record_system(world: &mut spark_ecs::World, name: &str) {
+    let mut trace = world.resources.remove::<SystemTrace>().unwrap_or_default();
+    *trace.executions.entry(name.to_string()).or_default() += 1;
+    world.resources.insert(trace);
+}
+
+fn record_consumed_action(world: &mut spark_ecs::World, name: &str) {
+    let mut trace = world.resources.remove::<SystemTrace>().unwrap_or_default();
+    *trace.consumed_actions.entry(name.to_string()).or_default() += 1;
+    world.resources.insert(trace);
 }
 
 pub struct RegistryState {
@@ -110,6 +131,7 @@ pub struct InputActions {
     pub rotate: bool,
     pub recenter: bool,
     pub toggle_pause: bool,
+    pub single_step: bool,
     pub exit: bool,
     pub mouse_left_pressed: bool,
     pub mouse_left_down: bool,
@@ -173,6 +195,7 @@ pub fn create_runtime(
     runtime.insert_resource(InputActions::default());
     runtime.insert_resource(PlacementQueue::default());
     runtime.insert_resource(capability.clone());
+    runtime.insert_resource(SystemTrace::default());
     runtime.register_native(&FactorioNativePlugin);
     (runtime, capability)
 }
@@ -279,6 +302,7 @@ const TRACKED_KEYS: [Key; 24] = [
 ];
 
 fn factorio_input(ctx: &mut SystemContext<'_>) {
+    record_system(&mut ctx.world, "factorio_input");
     let mut edges = ctx
         .world
         .resources
@@ -288,8 +312,7 @@ fn factorio_input(ctx: &mut SystemContext<'_>) {
     let key_pressed = |key: Key| input.key_down(key) && !edges.keys.contains(&key);
     let mouse_left_down = input.mouse_down(MouseBtn::Left);
     let mouse_right_down = input.mouse_down(MouseBtn::Right);
-    let mouse_left_pressed =
-        mouse_left_down && !edges.mouse.contains(&MouseBtn::Left);
+    let mouse_left_pressed = mouse_left_down && !edges.mouse.contains(&MouseBtn::Left);
 
     let pan_x = ((input.key_down(Key::D) || input.key_down(Key::Right)) as i32
         - (input.key_down(Key::A) || input.key_down(Key::Left)) as i32) as f32;
@@ -317,6 +340,7 @@ fn factorio_input(ctx: &mut SystemContext<'_>) {
         rotate: key_pressed(Key::R),
         recenter: key_pressed(Key::Q),
         toggle_pause: key_pressed(Key::Space),
+        single_step: key_pressed(Key::F2),
         exit: key_pressed(Key::Escape),
         mouse_left_pressed,
         mouse_left_down,
@@ -338,11 +362,27 @@ fn factorio_input(ctx: &mut SystemContext<'_>) {
         edges.mouse.insert(MouseBtn::Right);
     }
 
+    for (name, active) in [
+        ("toggle_pause", actions.toggle_pause),
+        ("single_step", actions.single_step),
+        ("rotate", actions.rotate),
+        ("recenter", actions.recenter),
+        ("select", actions.select.is_some()),
+        ("exit", actions.exit),
+        ("mouse_left_pressed", actions.mouse_left_pressed),
+        ("mouse_right_down", actions.mouse_right_down),
+    ] {
+        if active {
+            record_consumed_action(&mut ctx.world, name);
+        }
+    }
+
     ctx.world.resources.insert(actions);
     ctx.world.resources.insert(edges);
 }
 
 fn factorio_view(ctx: &mut SystemContext<'_>) {
+    record_system(&mut ctx.world, "factorio_view");
     let actions = ctx
         .world
         .resources
@@ -393,6 +433,7 @@ fn factorio_view(ctx: &mut SystemContext<'_>) {
 }
 
 fn factorio_intent(ctx: &mut SystemContext<'_>) {
+    record_system(&mut ctx.world, "factorio_intent");
     let actions = ctx
         .world
         .resources
@@ -440,6 +481,7 @@ fn factorio_intent(ctx: &mut SystemContext<'_>) {
 }
 
 fn factorio_authority(ctx: &mut SystemContext<'_>) {
+    record_system(&mut ctx.world, "factorio_authority");
     let actions = ctx
         .world
         .resources
@@ -474,7 +516,8 @@ fn factorio_authority(ctx: &mut SystemContext<'_>) {
             }
         }
     }
-    if !state.paused && !pause_changed {
+    let single_step = state.paused && !pause_changed && actions.single_step;
+    if single_step || (!state.paused && !pause_changed) {
         state.sim.tick();
         state.committed_steps += 1;
     }
@@ -531,6 +574,7 @@ impl Deref for RenderCtx<'_> {
 }
 
 fn factorio_draw(world: &mut World, _frame: &RenderFrame2d, draw: &mut DrawList) {
+    record_system(world, "factorio_draw");
     let Some(mut presentation) = world.resources.remove::<PresentationState>() else {
         return;
     };
@@ -540,7 +584,8 @@ fn factorio_draw(world: &mut World, _frame: &RenderFrame2d, draw: &mut DrawList)
         world.resources.get::<ViewState>(),
         world.resources.get::<HotbarState>(),
     );
-    let (Some(sim), Some(registry), Some(view), Some(hotbar)) = (sim, registry, view, hotbar) else {
+    let (Some(sim), Some(registry), Some(view), Some(hotbar)) = (sim, registry, view, hotbar)
+    else {
         world.resources.insert(presentation);
         return;
     };
@@ -566,5 +611,7 @@ fn factorio_draw(world: &mut World, _frame: &RenderFrame2d, draw: &mut DrawList)
     ctx.draw_ui(&mut ui_batch);
     drop(ctx);
     world.resources.insert(presentation);
-    world.resources.insert(UiBuffer2d { batch: Some(ui_batch) });
+    world.resources.insert(UiBuffer2d {
+        batch: Some(ui_batch),
+    });
 }

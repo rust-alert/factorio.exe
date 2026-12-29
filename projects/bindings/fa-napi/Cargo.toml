@@ -19,7 +19,9 @@ node = ["dep:wae-napi"]
 
 [dependencies]
 fa-game = { workspace = true }
+fa-headless = { workspace = true }
 fa-core = { workspace = true }
+serde_json = { workspace = true }
 spark-types = { workspace = true }
 wae-napi = { workspace = true, optional = true }
 
