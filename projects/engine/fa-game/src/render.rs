@@ -8,7 +8,7 @@ use serde_json::Value;
 use spark_renderer::{DrawList, UiRenderBatch};
 use spark_types::{Color, Rect};
 
-use crate::app::FactorioApp;
+use crate::app::RenderCtx;
 use crate::sim::{Entity, TILE};
 use crate::sprite::{directional_layers, layers_from_value, SpriteSpec};
 
@@ -232,7 +232,7 @@ impl SpriteCatalog {
 
 fn draw_layers_zoom(
     draw: &mut DrawList,
-    app: &mut FactorioApp,
+    app: &mut RenderCtx<'_>,
     layers: &[SpriteSpec],
     cx_s: f32,
     cy_s: f32,
@@ -251,7 +251,7 @@ fn draw_layers_zoom(
 
 fn draw_one_spec_zoom(
     draw: &mut DrawList,
-    app: &mut FactorioApp,
+    app: &mut RenderCtx<'_>,
     spec: &SpriteSpec,
     cx_s: f32,
     cy_s: f32,
@@ -275,7 +275,7 @@ fn draw_one_spec_zoom(
 
 fn draw_shadow_zoom(
     draw: &mut DrawList,
-    app: &mut FactorioApp,
+    app: &mut RenderCtx<'_>,
     layers: &[SpriteSpec],
     cx_s: f32,
     cy_s: f32,
@@ -288,20 +288,7 @@ fn draw_shadow_zoom(
     }
 }
 
-impl FactorioApp {
-    pub fn world_to_screen(&self, wx: f32, wy: f32) -> (f32, f32) {
-        (
-            (wx - self.cam_x) * self.zoom + self.screen_w * 0.5,
-            (wy - self.cam_y) * self.zoom + self.screen_h * 0.5,
-        )
-    }
-
-    pub fn screen_to_world_tile(&self, sx: f32, sy: f32) -> (i32, i32) {
-        let wx = (sx - self.screen_w * 0.5) / self.zoom + self.cam_x;
-        let wy = (sy - self.screen_h * 0.5) / self.zoom + self.cam_y;
-        ((wx / TILE).floor() as i32, (wy / TILE).floor() as i32)
-    }
-
+impl RenderCtx<'_> {
     pub fn draw_world(&mut self, draw: &mut DrawList) {
         draw.begin_world();
         draw.fill_rect(
@@ -410,7 +397,7 @@ impl FactorioApp {
             let (fx, fy) = (ent.dir.dx() as f32, ent.dir.dy() as f32);
             let (lx, ly) = (ent.dir.dy() as f32, -ent.dir.dx() as f32);
             for it in &ent.belt_items {
-                let Some(icon_path) = self.sim.item_icon_path(&self.registry, &it.item) else {
+                let Some(icon_path) = self.sim.item_icon_path(self.registry, &it.item) else {
                     continue;
                 };
                 let Some((tex, _, _)) = self.textures.get_or_upload(draw, &icon_path) else {
@@ -492,8 +479,8 @@ impl FactorioApp {
         // 7) 预热快捷栏图标纹理，供 UiRenderBatch 使用。
         self.hotbar_tex.clear();
         self.hotbar_icons.clear();
-        for item_name in &self.hotbar_items {
-            if let Some(p) = self.sim.item_icon_path(&self.registry, item_name) {
+        for entry in &self.hotbar.items {
+            if let Some(p) = self.sim.item_icon_path(self.registry, &entry.item) {
                 let tex = self.textures.get_or_upload(draw, &p).map(|(t, _, _)| t);
                 self.hotbar_icons.push(p);
                 self.hotbar_tex.push(tex);
@@ -564,7 +551,7 @@ impl FactorioApp {
             }
             // 爪尖持物（与 sim 的 reach = 1.0 格对应）。
             if let Some(held) = &ins.holding {
-                if let Some(ipath) = self.sim.item_icon_path(&self.registry, held) {
+                if let Some(ipath) = self.sim.item_icon_path(self.registry, held) {
                     if let Some((tex, _, _)) = self.textures.get_or_upload(draw, &ipath) {
                         let hx = cx + arm_dx * reach_px;
                         let hy = cy + arm_dy * reach_px;
@@ -626,7 +613,7 @@ impl FactorioApp {
 
     pub fn draw_ui(&mut self, ui: &mut UiRenderBatch) {
         // 底部居中快捷栏（真实物品图标）。
-        let count = self.hotbar_items.len().max(1);
+        let count = self.hotbar.items.len().max(1);
         let cell = 52.0f32;
         let gap = 4.0f32;
         let bar_w = count as f32 * cell + (count as f32 - 1.0) * gap + 12.0;
@@ -636,9 +623,9 @@ impl FactorioApp {
             Rect::new(bar_x - 4.0, bar_y - 4.0, bar_w + 8.0, cell + 8.0),
             Color::rgba(0.09, 0.10, 0.11, 0.88),
         );
-        for i in 0..self.hotbar_items.len() {
+        for i in 0..self.hotbar.items.len() {
             let x = bar_x + 6.0 + i as f32 * (cell + gap);
-            let selected = i == self.selected;
+            let selected = i == self.hotbar.selected;
             let border = if selected {
                 Color::rgb(0.95, 0.78, 0.30)
             } else {
@@ -671,9 +658,10 @@ impl FactorioApp {
             Color::rgba(0.08, 0.09, 0.10, 0.84),
         );
         let sel_name = self
-            .hotbar_items
-            .get(self.selected)
-            .map(|n| self.sim.display_name(n).to_string())
+            .hotbar
+            .items
+            .get(self.hotbar.selected)
+            .map(|entry| self.sim.display_name(&entry.item).to_string())
             .unwrap_or_default();
         let pause_txt = if self.paused { "已暂停" } else { "运行中" };
         ui.text(
@@ -761,29 +749,36 @@ impl FactorioApp {
             }
 
             // 建造 ghost 预览（真实物品图标 + 占地有效/无效色框）。
-            if let Some(item_name) = self.hotbar_items.get(self.selected) {
-                let ghost_name = item_name.clone();
-                if let Some(Some(tex)) = self.hotbar_tex.get(self.selected).copied() {
+            if let Some(entry) = self.hotbar.items.get(self.hotbar.selected) {
+                let ghost_name = entry.entity.clone();
+                if let Some(Some(tex)) = self.hotbar_tex.get(self.hotbar.selected).copied() {
                     let (tx, ty) = (htx, hty);
                     let valid = self.sim.can_place(&ghost_name, tx, ty);
-                    let (w_t, h_t) = self.sim.footprint_size(&ghost_name);
-                    let x0_tile = tx - w_t / 2;
-                    let y0_tile = ty - h_t / 2;
-                    let (sx, sy) = self.world_to_screen(x0_tile as f32 * TILE, y0_tile as f32 * TILE);
-                    let sz_w = w_t as f32 * TILE * self.zoom;
-                    let sz_h = h_t as f32 * TILE * self.zoom;
-                    let fill = if valid {
-                        Color::rgba(0.30, 0.95, 0.45, 0.20)
-                    } else {
-                        Color::rgba(0.95, 0.25, 0.25, 0.22)
-                    };
-                    ui.fill_rect(Rect::new(sx, sy, sz_w, sz_h), fill);
-                    ui.tex_rect(
-                        tex,
-                        Rect::new(sx + sz_w * 0.18, sy + sz_h * 0.18, sz_w * 0.64, sz_h * 0.64),
-                        Rect::new(0.0, 0.0, 1.0, 1.0),
-                        Color::rgba(1.0, 1.0, 1.0, 0.85),
-                    );
+                    if let Some((w_t, h_t)) = self.sim.footprint_size(&ghost_name) {
+                        let x0_tile = tx - w_t / 2;
+                        let y0_tile = ty - h_t / 2;
+                        let (sx, sy) =
+                            self.world_to_screen(x0_tile as f32 * TILE, y0_tile as f32 * TILE);
+                        let sz_w = w_t as f32 * TILE * self.zoom;
+                        let sz_h = h_t as f32 * TILE * self.zoom;
+                        let fill = if valid {
+                            Color::rgba(0.30, 0.95, 0.45, 0.20)
+                        } else {
+                            Color::rgba(0.95, 0.25, 0.25, 0.22)
+                        };
+                        ui.fill_rect(Rect::new(sx, sy, sz_w, sz_h), fill);
+                        ui.tex_rect(
+                            tex,
+                            Rect::new(
+                                sx + sz_w * 0.18,
+                                sy + sz_h * 0.18,
+                                sz_w * 0.64,
+                                sz_h * 0.64,
+                            ),
+                            Rect::new(0.0, 0.0, 1.0, 1.0),
+                            Color::rgba(1.0, 1.0, 1.0, 0.85),
+                        );
+                    }
                 }
             }
         }

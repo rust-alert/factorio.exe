@@ -10,6 +10,7 @@
 
 mod app;
 mod assets;
+mod capability;
 mod export;
 mod install;
 mod render;
@@ -19,10 +20,17 @@ mod sprite;
 
 use std::path::{Path, PathBuf};
 
-use spark_engine::{SparkRuntime, run_runtime};
+use spark_engine::{FrameLoopConfig, run_runtime_with};
 use spark_renderer::WindowConfig;
 
-use crate::app::{FactorioApp, FactorioNativePlugin};
+pub use crate::app::{
+    HotbarState, InputActions, InputEdgeState, LOGIC_HZ, LOGIC_STEP_SECONDS, MAX_SUBSTEPS,
+    PlacementIntent, PlacementQueue, PresentationState, RegistryState, RenderCtx, SimulationState,
+    ViewState, create_runtime,
+};
+pub use crate::capability::{
+    CapabilityCatalog, CapabilityCounts, CapabilityRecord, CapabilityState, PlaceableItem,
+};
 pub use crate::export::{extract_content, unpack_content};
 pub use crate::install::{
     CODE_DATA_MISSING, CODE_FILE_MISSING, CODE_INFO_INVALID, CODE_NOT_DIRECTORY, CODE_NOT_FOUND,
@@ -31,6 +39,7 @@ pub use crate::install::{
     validate_original_install,
 };
 pub use crate::session::{DataStageSummary, SessionState, SessionStatus};
+pub use crate::sim::{Dir, PlacementPlan, PlacementRejection};
 
 /// `factorio emulate --path` 的运行参数。
 #[derive(Debug, Clone)]
@@ -86,14 +95,17 @@ pub fn run_emulate_observed(
     );
     on_data_stage(&summary);
 
-    let mut app = FactorioApp::new(opts.original_path.clone(), registry);
-    app.boot_world_scene();
+    let (runtime, capability) = create_runtime(opts.original_path.clone(), registry, true);
+    tracing::info!(
+        supported = capability.counts.supported,
+        unsupported = capability.counts.unsupported,
+        invalid = capability.counts.invalid,
+        placeable_candidates = capability.counts.placeable_candidates,
+        total_prototypes = capability.counts.total_prototypes,
+        "原型能力分级完成（supported 仅表示已通过本运行时预检与表现资源校验）"
+    );
 
-    let mut runtime = SparkRuntime::new();
-    runtime.insert_resource(app);
-    runtime.register_native(&FactorioNativePlugin);
-
-    run_runtime(
+    run_runtime_with(
         WindowConfig {
             title: "Factorio (Rust rewrite)".into(),
             width: 1280,
@@ -101,6 +113,7 @@ pub fn run_emulate_observed(
             clear_color: [0.08, 0.09, 0.11, 1.0],
         },
         runtime,
+        FrameLoopConfig::fixed(LOGIC_STEP_SECONDS, MAX_SUBSTEPS),
     )
     .map_err(|e| e.to_string())
 }

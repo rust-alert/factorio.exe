@@ -226,7 +226,7 @@ fn parse_amount_list(v: Option<&Value>) -> Vec<(String, u32)> {
     out
 }
 
-fn box_size_tiles(raw: &Value) -> (i32, i32) {
+fn box_size_tiles(raw: &Value) -> Option<(i32, i32)> {
     let parse = |key: &str| -> Option<(i32, i32)> {
         let b = raw.get(key)?.as_array()?;
         let tl = b.first()?.as_array()?;
@@ -235,14 +235,11 @@ fn box_size_tiles(raw: &Value) -> (i32, i32) {
         let y0 = tl.get(1)?.as_f64()?;
         let x1 = br.first()?.as_f64()?;
         let y1 = br.get(1)?.as_f64()?;
-        Some((
-            ((x1 - x0).round() as i32).max(1),
-            ((y1 - y0).round() as i32).max(1),
-        ))
+        let w = (x1 - x0).round() as i32;
+        let h = (y1 - y0).round() as i32;
+        (w > 0 && h > 0).then_some((w, h))
     };
-    parse("selection_box")
-        .or_else(|| parse("collision_box"))
-        .unwrap_or((1, 1))
+    parse("selection_box").or_else(|| parse("collision_box"))
 }
 
 pub fn hash2(x: i32, y: i32, seed: u32) -> u32 {
@@ -275,6 +272,27 @@ fn value_noise(x: f32, y: f32, seed: u32) -> f32 {
     (a + (b - a) * sx) * (1.0 - sy) + (c + (d - c) * sx) * sy
 }
 
+/// 放置预检通过后的唯一创建计划；`can_place` 与 `place_at_tile` 共用同一判定。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacementPlan {
+    pub name: String,
+    pub proto_type: String,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+/// 放置拒绝原因：不静默补默认尺寸或用名称猜测原型类型。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlacementRejection {
+    UnsupportedPrototype(String),
+    MissingFootprint,
+    Occupied(i32, i32),
+    Water(i32, i32),
+    MissingResource,
+}
+
 pub struct FactorySim {
     pub install_root: PathBuf,
     pub entities: Vec<Option<Entity>>,
@@ -287,6 +305,7 @@ pub struct FactorySim {
     pub locale: HashMap<String, String>,
     pub tick: u64,
     footprint: HashMap<String, (i32, i32)>,
+    proto_types: HashMap<String, String>,
     belt_speeds: HashMap<String, f32>,
     inserter_rot: HashMap<String, f32>,
     crafting_speeds: HashMap<String, f32>,
@@ -311,6 +330,7 @@ impl FactorySim {
             locale: HashMap::new(),
             tick: 0,
             footprint: HashMap::new(),
+            proto_types: HashMap::new(),
             belt_speeds: HashMap::new(),
             inserter_rot: HashMap::new(),
             crafting_speeds: HashMap::new(),
@@ -331,14 +351,20 @@ impl FactorySim {
                 let raw = &proto.raw;
                 match ty.as_str() {
                     "transport-belt" => {
-                        sim.footprint.insert(name.clone(), box_size_tiles(raw));
+                        sim.proto_types.insert(name.clone(), ty.clone());
+                        if let Some(fp) = box_size_tiles(raw) {
+                            sim.footprint.insert(name.clone(), fp);
+                        }
                         sim.belt_speeds.insert(
                             name.clone(),
                             raw.get("speed").and_then(Value::as_f64).unwrap_or(0.03125) as f32,
                         );
                     }
                     "inserter" => {
-                        sim.footprint.insert(name.clone(), box_size_tiles(raw));
+                        sim.proto_types.insert(name.clone(), ty.clone());
+                        if let Some(fp) = box_size_tiles(raw) {
+                            sim.footprint.insert(name.clone(), fp);
+                        }
                         let rs = raw
                             .get("rotation_speed")
                             .and_then(Value::as_f64)
@@ -347,7 +373,10 @@ impl FactorySim {
                     }
                     "furnace" | "assembling-machine" | "lab" | "container"
                     | "mining-drill" | "electric-pole" => {
-                        sim.footprint.insert(name.clone(), box_size_tiles(raw));
+                        sim.proto_types.insert(name.clone(), ty.clone());
+                        if let Some(fp) = box_size_tiles(raw) {
+                            sim.footprint.insert(name.clone(), fp);
+                        }
                         sim.crafting_speeds.insert(
                             name.clone(),
                             raw.get("crafting_speed").and_then(Value::as_f64).unwrap_or(1.0) as f32,
@@ -489,8 +518,13 @@ impl FactorySim {
         sim
     }
 
-    pub fn footprint_size(&self, name: &str) -> (i32, i32) {
-        self.footprint.get(name).copied().unwrap_or((1, 1))
+    pub fn footprint_size(&self, name: &str) -> Option<(i32, i32)> {
+        self.footprint.get(name).copied()
+    }
+
+    /// 由原型注册表 type 决定的玩法类型；缺失表示该实体类型不在本运行时模拟范围内。
+    pub fn proto_type(&self, name: &str) -> Option<&str> {
+        self.proto_types.get(name).map(String::as_str)
     }
 
     pub fn belt_speed_for(&self, name: &str) -> f32 {
@@ -842,8 +876,7 @@ impl FactorySim {
             // 矿机（扣减占地内矿脉真实储量，储量耗尽则矿格消失、矿机停工）
             let (ex, ey, fw, fh) = {
                 let e = self.entities[idx].as_ref().unwrap();
-                let &(fw, fh) = self.footprint.get(&e.name).unwrap_or(&(3, 3));
-                (e.x, e.y, fw, fh)
+                (e.x, e.y, e.w, e.h)
             };
             if let Some(d) = self.entities[idx].as_mut().and_then(|e| e.drill.as_mut()) {
                 if d.speed > 0.0 {
@@ -1004,25 +1037,14 @@ impl FactorySim {
         self.tick_inserters();
     }
 
-    fn make_entity(&self, name: &str, x: i32, y: i32, dir: Dir) -> Option<Entity> {
-        let &(w, h) = self.footprint.get(name)?;
-        let proto_type = match name {
-            "transport-belt" | "fast-transport-belt" | "underground-belt" => "transport-belt",
-            "inserter" | "fast-inserter" | "long-handed-inserter" | "bulk-inserter" => "inserter",
-            "stone-furnace" | "steel-furnace" | "electric-furnace" => "furnace",
-            "assembling-machine-1" | "assembling-machine-2" | "assembling-machine-3" => "assembling-machine",
-            "iron-chest" | "steel-chest" | "wooden-chest" => "container",
-            "lab" => "lab",
-            "burner-mining-drill" | "electric-mining-drill" => "mining-drill",
-            "small-electric-pole" | "medium-electric-pole" | "big-electric-pole" => "electric-pole",
-            _ => return None,
-        }
-        .to_string();
+    fn make_entity(&self, plan: &PlacementPlan, dir: Dir) -> Option<Entity> {
+        let proto_type = plan.proto_type.clone();
+        let (x, y, w, h) = (plan.x, plan.y, plan.w, plan.h);
 
         let inserter = if proto_type == "inserter" {
             Some(InserterData {
                 angle: 0.0,
-                rot_speed: self.inserter_rot.get(name).copied().unwrap_or(0.088),
+                rot_speed: self.inserter_rot.get(&plan.name).copied().unwrap_or(0.088),
                 swing_sign: 1.0,
                 holding: None,
             })
@@ -1048,18 +1070,18 @@ impl FactorySim {
             Some(DrillData {
                 resource: res,
                 mining_time: mt,
-                speed: self.drill_speeds.get(name).copied().unwrap_or(0.5),
+                speed: self.drill_speeds.get(&plan.name).copied().unwrap_or(0.5),
                 progress: 0.0,
             })
         } else {
             None
         };
         let belt_speed = if proto_type == "transport-belt" {
-            self.belt_speeds.get(name).copied().unwrap_or(0.03125)
+            self.belt_speeds.get(&plan.name).copied().unwrap_or(0.03125)
         } else {
             0.0
         };
-        let craft_categories = self.craft_cats.get(name).cloned().unwrap_or_else(|| {
+        let craft_categories = self.craft_cats.get(&plan.name).cloned().unwrap_or_else(|| {
             if proto_type == "furnace" {
                 vec!["smelting".to_string()]
             } else {
@@ -1067,8 +1089,8 @@ impl FactorySim {
             }
         });
         Some(Entity {
-            proto_type: proto_type.clone(),
-            name: name.to_string(),
+            proto_type,
+            name: plan.name.clone(),
             x,
             y,
             w,
@@ -1081,7 +1103,7 @@ impl FactorySim {
             recipe: None,
             progress: 0.0,
             crafting: false,
-            crafting_speed: self.crafting_speeds.get(name).copied().unwrap_or(1.0),
+            crafting_speed: self.crafting_speeds.get(&plan.name).copied().unwrap_or(1.0),
             craft_categories,
             anim_phase: 0.0,
             inserter,
@@ -1100,51 +1122,67 @@ impl FactorySim {
         idx
     }
 
-    pub fn can_place(&self, name: &str, center_tx: i32, center_ty: i32) -> bool {
-        let Some(&(w, h)) = self.footprint.get(name) else {
-            return false;
+    /// 统一放置预检：类型、尺寸、占位、地形与矿机资源全部在此判定。
+    pub fn preflight_place(
+        &self,
+        name: &str,
+        center_tx: i32,
+        center_ty: i32,
+    ) -> Result<PlacementPlan, PlacementRejection> {
+        let Some(proto_type) = self.proto_types.get(name).cloned() else {
+            return Err(PlacementRejection::UnsupportedPrototype(name.to_string()));
         };
-        let x0 = center_tx - w / 2;
-        let y0 = center_ty - h / 2;
-        for ty in y0..y0 + h {
-            for tx in x0..x0 + w {
+        let Some(&(w, h)) = self.footprint.get(name) else {
+            return Err(PlacementRejection::MissingFootprint);
+        };
+        if w <= 0 || h <= 0 {
+            return Err(PlacementRejection::MissingFootprint);
+        }
+        let x = center_tx - w / 2;
+        let y = center_ty - h / 2;
+        let mut has_resource = false;
+        for ty in y..y + h {
+            for tx in x..x + w {
                 if self.tile_to_ent.contains_key(&(tx, ty)) {
-                    return false;
+                    return Err(PlacementRejection::Occupied(tx, ty));
                 }
                 if self.terrain_tile_name(tx, ty) == "water" {
-                    return false;
+                    return Err(PlacementRejection::Water(tx, ty));
+                }
+                if self.resource_tiles.contains_key(&(tx, ty)) {
+                    has_resource = true;
                 }
             }
         }
-        if name.contains("mining-drill") {
-            for ty in y0..y0 + h {
-                for tx in x0..x0 + w {
-                    if self.resource_tiles.contains_key(&(tx, ty)) {
-                        return true;
-                    }
-                }
-            }
-            return false;
+        if proto_type == "mining-drill" && !has_resource {
+            return Err(PlacementRejection::MissingResource);
         }
-        true
+        Ok(PlacementPlan {
+            name: name.to_string(),
+            proto_type,
+            x,
+            y,
+            w,
+            h,
+        })
+    }
+
+    pub fn can_place(&self, name: &str, center_tx: i32, center_ty: i32) -> bool {
+        self.preflight_place(name, center_tx, center_ty).is_ok()
     }
 
     pub fn place_at_tile(&mut self, name: &str, center_tx: i32, center_ty: i32, dir: Dir) -> bool {
-        if !self.can_place(name, center_tx, center_ty) {
+        let Ok(plan) = self.preflight_place(name, center_tx, center_ty) else {
             return false;
+        };
+        let Some(mut ent) = self.make_entity(&plan, dir) else {
+            return false;
+        };
+        if ent.proto_type == "assembling-machine" {
+            ent.recipe = self.default_assembler_recipe(&ent.craft_categories);
         }
-        let &(w, h) = self.footprint.get(name).unwrap();
-        let x0 = center_tx - w / 2;
-        let y0 = center_ty - h / 2;
-        if let Some(mut ent) = self.make_entity(name, x0, y0, dir) {
-            if name == "assembling-machine-1" {
-                ent.recipe = self.default_assembler_recipe(&ent.craft_categories);
-            }
-            self.insert_slot(ent);
-            true
-        } else {
-            false
-        }
+        self.insert_slot(ent);
+        true
     }
 
     pub fn remove_at_tile(&mut self, tx: i32, ty: i32) -> bool {
@@ -1180,13 +1218,12 @@ impl FactorySim {
     }
 
     pub fn place_starter_top_left(&mut self, name: &str, tx: i32, ty: i32, dir: Dir) -> Option<usize> {
-        let &(w, h) = self.footprint.get(name)?;
+        let (w, h) = self.footprint.get(name).copied()?;
         let center_tx = tx + (w / 2);
         let center_ty = ty + (h / 2);
-        let x0 = center_tx - w / 2;
-        let y0 = center_ty - h / 2;
-        let mut ent = self.make_entity(name, x0, y0, dir)?;
-        if name == "assembling-machine-1" {
+        let plan = self.preflight_place(name, center_tx, center_ty).ok()?;
+        let mut ent = self.make_entity(&plan, dir)?;
+        if ent.proto_type == "assembling-machine" {
             ent.recipe = self.default_assembler_recipe(&ent.craft_categories);
         }
         Some(self.insert_slot(ent))

@@ -1,89 +1,58 @@
-//! Factorio 客户端应用层：驱动 `FactorySim` tick、摄像机输入与快捷栏放置。
+//! Factorio 客户端运行时装配：资源单一职责、输入意图、固定步提交与只读渲染。
 
+use std::collections::HashSet;
+use std::ops::Deref;
 use std::path::PathBuf;
 
 use fa_types::PrototypeRegistry;
 use spark_ecs::World;
 use spark_engine::{
-    AppExit, FrameSnapshot, NativeGamePlugin, RenderFrame2d, RustPhase, SparkRuntime, UiBuffer2d,
+    AppExit, NativeGamePlugin, RenderFrame2d, RustPhase, SparkRuntime, SystemContext, SystemOrder,
+    UiBuffer2d,
 };
 use spark_input::{Key, MouseBtn};
-use spark_renderer::{DrawList, FrameCtx, TextureId, UiRenderBatch};
+use spark_renderer::{DrawList, TextureId, UiRenderBatch};
 
 use crate::assets::TextureCache;
+use crate::capability::{CapabilityCatalog, HOTBAR_SLOTS, PlaceableItem};
 use crate::render::SpriteCatalog;
 use crate::sim::{Dir, FactorySim, TILE};
 
-pub struct FactorioApp {
-    pub(crate) registry: PrototypeRegistry,
-    pub(crate) sim: FactorySim,
-    pub(crate) catalog: SpriteCatalog,
-    pub(crate) textures: TextureCache,
-    /// 快捷栏物品名（图标来源 `item.icon`）。
-    pub(crate) hotbar_items: Vec<String>,
-    /// 快捷栏物品对应的 `place_result` 实体原型名。
-    hotbar_place: Vec<String>,
-    pub(crate) hotbar_tex: Vec<Option<TextureId>>,
-    pub(crate) hotbar_icons: Vec<PathBuf>,
-    pub(crate) selected: usize,
-    pub(crate) place_dir: Dir,
-    pub(crate) cam_x: f32,
-    pub(crate) cam_y: f32,
-    pub(crate) zoom: f32,
-    pub(crate) screen_w: f32,
-    pub(crate) screen_h: f32,
-    pub(crate) mouse_pos: (f32, f32),
-    pub(crate) paused: bool,
-    pub(crate) exit: bool,
-    tick_acc: f32,
+/// 逻辑频率：60Hz 固定步，由 SparkRuntime 的 FrameLoopConfig 驱动。
+pub const LOGIC_HZ: u32 = 60;
+/// 单墙钟帧最多运行的固定子步数；覆盖运行时 0.25s 帧上限内的 15 步并留余量。
+pub const MAX_SUBSTEPS: u32 = 16;
+pub const LOGIC_STEP_SECONDS: f32 = 1.0 / LOGIC_HZ as f32;
+
+/// 逻辑模拟权威：只由 FixedUpdate 系统推进。
+pub struct SimulationState {
+    pub sim: FactorySim,
+    pub paused: bool,
+    pub committed_steps: u64,
+    pub placement_intents: u64,
+    pub placement_commits: u64,
+    pub placement_rejections: u64,
 }
 
-impl FactorioApp {
-    pub fn new(install_root: PathBuf, registry: PrototypeRegistry) -> Self {
-        let sim = FactorySim::new(install_root.clone(), &registry);
-        let catalog = SpriteCatalog::build(&install_root, &registry);
+pub struct RegistryState {
+    pub registry: PrototypeRegistry,
+}
 
-        // 只放真实存在 `place_result` 的可建造物品，不用 technology/fluid 凑图标。
-        let candidates = [
-            "transport-belt",
-            "fast-transport-belt",
-            "inserter",
-            "stone-furnace",
-            "assembling-machine-1",
-            "iron-chest",
-            "electric-mining-drill",
-            "lab",
-            "small-electric-pole",
-        ];
-        let mut hotbar_items = Vec::new();
-        let mut hotbar_place = Vec::new();
-        for item_name in candidates {
-            let Some(item_proto) = registry.get("item", item_name) else {
-                continue;
-            };
-            let place_result = item_proto
-                .raw
-                .get("place_result")
-                .and_then(|v| v.as_str())
-                .unwrap_or(item_name);
-            if sim.footprint_size(place_result) != (0, 0)
-                && catalog.entries.contains_key(place_result)
-            {
-                hotbar_items.push(item_name.to_string());
-                hotbar_place.push(place_result.to_string());
-            }
-        }
+/// 视图与交互状态；不含世界权威数据。
+pub struct ViewState {
+    pub place_dir: Dir,
+    pub cam_x: f32,
+    pub cam_y: f32,
+    pub zoom: f32,
+    pub screen_w: f32,
+    pub screen_h: f32,
+    pub mouse_pos: (f32, f32),
+    pub exit_requested: bool,
+}
 
+impl Default for ViewState {
+    fn default() -> Self {
         Self {
-            registry,
-            sim,
-            catalog,
-            textures: TextureCache::new(),
-            hotbar_items,
-            hotbar_place,
-            hotbar_tex: Vec::new(),
-            hotbar_icons: Vec::new(),
-            selected: 0,
             place_dir: Dir::East,
             cam_x: 3.0 * TILE,
             cam_y: 1.8 * TILE,
@@ -91,143 +60,511 @@ impl FactorioApp {
             screen_w: 1280.0,
             screen_h: 720.0,
             mouse_pos: (640.0, 360.0),
-            paused: false,
-            exit: false,
-            tick_acc: 0.0,
-        }
-    }
-
-    /// 构建真实原型工厂场景（取代旧的证明图标假壳）。
-    pub fn boot_world_scene(&mut self) {
-        self.sim.build_starter_world();
-    }
-
-    fn update_frame(&mut self, frame: &FrameCtx<'_>) {
-        self.screen_w = frame.screen_w;
-        self.screen_h = frame.screen_h;
-        self.mouse_pos = frame.input.mouse_pos();
-
-        let pan_speed = 540.0 * frame.dt / self.zoom;
-        if frame.input.key_down(Key::A) || frame.input.key_down(Key::Left) {
-            self.cam_x -= pan_speed;
-        }
-        if frame.input.key_down(Key::D) || frame.input.key_down(Key::Right) {
-            self.cam_x += pan_speed;
-        }
-        if frame.input.key_down(Key::W) || frame.input.key_down(Key::Up) {
-            self.cam_y -= pan_speed;
-        }
-        if frame.input.key_down(Key::S) || frame.input.key_down(Key::Down) {
-            self.cam_y += pan_speed;
-        }
-
-        let wheel = frame.input.wheel();
-        if wheel.abs() > 1e-4 {
-            let factor = (1.0 + (wheel * 0.1).clamp(-0.25, 0.25)).max(0.5);
-            self.zoom = (self.zoom * factor).clamp(0.55, 2.2);
-        }
-
-        for (i, key) in [
-            Key::Digit1,
-            Key::Digit2,
-            Key::Digit3,
-            Key::Digit4,
-            Key::Digit5,
-            Key::Digit6,
-            Key::Digit7,
-            Key::Digit8,
-            Key::Digit9,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if frame.input.key_pressed(key) && i < self.hotbar_items.len() {
-                self.selected = i;
-            }
-        }
-        if frame.input.key_pressed(Key::R) {
-            self.place_dir = self.place_dir.cw();
-        }
-        if frame.input.key_pressed(Key::Q) {
-            self.cam_x = 3.0 * TILE;
-            self.cam_y = 1.8 * TILE;
-            self.zoom = 1.0;
-        }
-        if frame.input.key_pressed(Key::Space) {
-            self.paused = !self.paused;
-        }
-        if frame.input.key_pressed(Key::Escape) {
-            self.exit = true;
-        }
-
-        let (mx, my) = self.mouse_pos;
-        let (htx, hty) = self.screen_to_world_tile(mx, my);
-        if let Some(place_name) = self.hotbar_place.get(self.selected).cloned() {
-            let is_belt = self.sim.belt_speed_for(&place_name) > 0.0;
-            let trigger = frame.input.mouse_pressed(MouseBtn::Left)
-                || (is_belt && frame.input.mouse_down(MouseBtn::Left));
-            if trigger {
-                self.sim.place_at_tile(&place_name, htx, hty, self.place_dir);
-            }
-        }
-        if frame.input.mouse_down(MouseBtn::Right) {
-            self.sim.remove_at_tile(htx, hty);
-        }
-
-        if !self.paused {
-            self.tick_acc += frame.dt.min(0.1);
-            let step = 1.0 / 60.0;
-            let mut steps = 0;
-            while self.tick_acc >= step && steps < 4 {
-                self.sim.tick();
-                self.tick_acc -= step;
-                steps += 1;
-            }
+            exit_requested: false,
         }
     }
 }
 
-/// Factorio 原生玩法插件：只向 [`SparkRuntime`] 登记系统与绘制，不持有主循环。
+impl ViewState {
+    pub fn world_to_screen(&self, wx: f32, wy: f32) -> (f32, f32) {
+        (
+            (wx - self.cam_x) * self.zoom + self.screen_w * 0.5,
+            (wy - self.cam_y) * self.zoom + self.screen_h * 0.5,
+        )
+    }
+
+    pub fn screen_to_world_tile(&self, sx: f32, sy: f32) -> (i32, i32) {
+        let wx = (sx - self.screen_w * 0.5) / self.zoom + self.cam_x;
+        let wy = (sy - self.screen_h * 0.5) / self.zoom + self.cam_y;
+        ((wx / TILE).floor() as i32, (wy / TILE).floor() as i32)
+    }
+}
+
+/// 快捷栏只从能力目录的 supported 集合生成。
+pub struct HotbarState {
+    pub items: Vec<PlaceableItem>,
+    pub selected: usize,
+}
+
+/// 表现层持久缓存与精灵目录；渲染只读世界资源，不取出权威模拟。
+pub struct PresentationState {
+    pub catalog: SpriteCatalog,
+    pub textures: TextureCache,
+    pub hotbar_icons: Vec<PathBuf>,
+    pub hotbar_tex: Vec<Option<TextureId>>,
+}
+
+/// 上一子步输入快照的按键/鼠标状态，用于在重复子步中只消费一次按下沿。
+#[derive(Default)]
+pub struct InputEdgeState {
+    keys: HashSet<Key>,
+    mouse: HashSet<MouseBtn>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct InputActions {
+    pub pan_x: f32,
+    pub pan_y: f32,
+    pub zoom_wheel: f32,
+    pub select: Option<usize>,
+    pub rotate: bool,
+    pub recenter: bool,
+    pub toggle_pause: bool,
+    pub exit: bool,
+    pub mouse_left_pressed: bool,
+    pub mouse_left_down: bool,
+    pub mouse_right_down: bool,
+    pub mouse_screen: (f32, f32),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlacementIntent {
+    Place {
+        entity: String,
+        tile: (i32, i32),
+        dir: Dir,
+    },
+    Remove {
+        tile: (i32, i32),
+    },
+}
+
+#[derive(Default)]
+pub struct PlacementQueue {
+    pub intents: Vec<PlacementIntent>,
+}
+
+/// 构建无窗口/无 GPU 的最小运行时；窗口入口只在此之上调用 `run_runtime_with`。
+pub fn create_runtime(
+    install_root: PathBuf,
+    registry: PrototypeRegistry,
+    boot_world: bool,
+) -> (SparkRuntime, CapabilityCatalog) {
+    let mut sim = FactorySim::new(install_root.clone(), &registry);
+    if boot_world {
+        sim.build_starter_world();
+    }
+    let catalog = SpriteCatalog::build(&install_root, &registry);
+    let capability = CapabilityCatalog::assess(&registry, &sim, &catalog);
+    let hotbar = capability.hotbar_items(HOTBAR_SLOTS);
+
+    let mut runtime = SparkRuntime::new();
+    runtime.insert_resource(SimulationState {
+        sim,
+        paused: false,
+        committed_steps: 0,
+        placement_intents: 0,
+        placement_commits: 0,
+        placement_rejections: 0,
+    });
+    runtime.insert_resource(RegistryState { registry });
+    runtime.insert_resource(PresentationState {
+        catalog,
+        textures: TextureCache::new(),
+        hotbar_icons: Vec::new(),
+        hotbar_tex: Vec::new(),
+    });
+    runtime.insert_resource(ViewState::default());
+    runtime.insert_resource(HotbarState {
+        items: hotbar,
+        selected: 0,
+    });
+    runtime.insert_resource(InputEdgeState::default());
+    runtime.insert_resource(InputActions::default());
+    runtime.insert_resource(PlacementQueue::default());
+    runtime.insert_resource(capability.clone());
+    runtime.register_native(&FactorioNativePlugin);
+    (runtime, capability)
+}
+
+/// Factorio 原生玩法插件：登记系统与绘制，不拥有主循环或完整应用状态。
 pub struct FactorioNativePlugin;
 
 impl NativeGamePlugin for FactorioNativePlugin {
     fn build(&self, runtime: &mut SparkRuntime) {
-        runtime.add_system(RustPhase::Update, "factorio_update", factorio_update);
+        let input_order = SystemOrder {
+            before: vec!["native/factorio_view"],
+            reads: vec!["factorio.input.snapshot"],
+            writes: vec!["factorio.input.actions", "factorio.input.edges"],
+            ..SystemOrder::default()
+        };
+        let view_order = SystemOrder {
+            before: vec!["native/factorio_intent"],
+            after: vec!["native/factorio_input"],
+            reads: vec!["factorio.input.actions"],
+            writes: vec![
+                "factorio.view.state",
+                "factorio.hotbar.selection",
+                "factorio.exit.request",
+            ],
+            ..SystemOrder::default()
+        };
+        let intent_order = SystemOrder {
+            after: vec!["native/factorio_view"],
+            reads: vec![
+                "factorio.input.actions",
+                "factorio.view.state",
+                "factorio.hotbar.selection",
+                "factorio.simulation.world",
+            ],
+            writes: vec!["factorio.placement.queue"],
+            ..SystemOrder::default()
+        };
+        let authority_order = SystemOrder {
+            reads: vec![
+                "factorio.input.actions",
+                "factorio.placement.queue",
+                "factorio.simulation.paused",
+            ],
+            writes: vec![
+                "factorio.simulation.world",
+                "factorio.simulation.steps",
+                "factorio.placement.metrics",
+            ],
+            ..SystemOrder::default()
+        };
+        runtime.add_system_ctx_with_order(
+            RustPhase::PreUpdate,
+            "factorio_input",
+            input_order,
+            factorio_input,
+        );
+        runtime.add_system_ctx_with_order(
+            RustPhase::PreUpdate,
+            "factorio_view",
+            view_order,
+            factorio_view,
+        );
+        runtime.add_system_ctx_with_order(
+            RustPhase::PreUpdate,
+            "factorio_intent",
+            intent_order,
+            factorio_intent,
+        );
+        runtime.add_system_ctx_with_order(
+            RustPhase::FixedUpdate,
+            "factorio_authority",
+            authority_order,
+            factorio_authority,
+        );
         runtime.add_render_fn("factorio_draw", factorio_draw);
     }
 }
 
-fn factorio_update(world: &mut World) {
-    let Some(snap) = world.resources.get::<FrameSnapshot>().cloned() else {
+const TRACKED_KEYS: [Key; 24] = [
+    Key::A,
+    Key::D,
+    Key::W,
+    Key::S,
+    Key::Left,
+    Key::Right,
+    Key::Up,
+    Key::Down,
+    Key::Digit1,
+    Key::Digit2,
+    Key::Digit3,
+    Key::Digit4,
+    Key::Digit5,
+    Key::Digit6,
+    Key::Digit7,
+    Key::Digit8,
+    Key::Digit9,
+    Key::R,
+    Key::Q,
+    Key::Space,
+    Key::Escape,
+    Key::F1,
+    Key::F2,
+    Key::Enter,
+];
+
+fn factorio_input(ctx: &mut SystemContext<'_>) {
+    let mut edges = ctx
+        .world
+        .resources
+        .remove::<InputEdgeState>()
+        .unwrap_or_default();
+    let input = &ctx.input;
+    let key_pressed = |key: Key| input.key_down(key) && !edges.keys.contains(&key);
+    let mouse_left_down = input.mouse_down(MouseBtn::Left);
+    let mouse_right_down = input.mouse_down(MouseBtn::Right);
+    let mouse_left_pressed =
+        mouse_left_down && !edges.mouse.contains(&MouseBtn::Left);
+
+    let pan_x = ((input.key_down(Key::D) || input.key_down(Key::Right)) as i32
+        - (input.key_down(Key::A) || input.key_down(Key::Left)) as i32) as f32;
+    let pan_y = ((input.key_down(Key::S) || input.key_down(Key::Down)) as i32
+        - (input.key_down(Key::W) || input.key_down(Key::Up)) as i32) as f32;
+    let select = [
+        Key::Digit1,
+        Key::Digit2,
+        Key::Digit3,
+        Key::Digit4,
+        Key::Digit5,
+        Key::Digit6,
+        Key::Digit7,
+        Key::Digit8,
+        Key::Digit9,
+    ]
+    .into_iter()
+    .position(|key| key_pressed(key));
+
+    let actions = InputActions {
+        pan_x,
+        pan_y,
+        zoom_wheel: input.wheel(),
+        select,
+        rotate: key_pressed(Key::R),
+        recenter: key_pressed(Key::Q),
+        toggle_pause: key_pressed(Key::Space),
+        exit: key_pressed(Key::Escape),
+        mouse_left_pressed,
+        mouse_left_down,
+        mouse_right_down,
+        mouse_screen: input.mouse_pos(),
+    };
+
+    edges.keys.clear();
+    for key in TRACKED_KEYS {
+        if input.key_down(key) {
+            edges.keys.insert(key);
+        }
+    }
+    edges.mouse.clear();
+    if mouse_left_down {
+        edges.mouse.insert(MouseBtn::Left);
+    }
+    if mouse_right_down {
+        edges.mouse.insert(MouseBtn::Right);
+    }
+
+    ctx.world.resources.insert(actions);
+    ctx.world.resources.insert(edges);
+}
+
+fn factorio_view(ctx: &mut SystemContext<'_>) {
+    let actions = ctx
+        .world
+        .resources
+        .get::<InputActions>()
+        .cloned()
+        .unwrap_or_default();
+    let Some(mut view) = ctx.world.resources.remove::<ViewState>() else {
         return;
     };
-    let Some(mut app) = world.resources.remove::<FactorioApp>() else {
-        return;
-    };
-    let frame = FrameCtx {
-        input: &snap.input,
-        dt: snap.dt,
-        screen_w: snap.screen_w,
-        screen_h: snap.screen_h,
-        dpi_scale: snap.dpi_scale,
-        timing: Default::default(),
-    };
-    app.update_frame(&frame);
-    if app.exit {
-        if let Some(exit) = world.resources.get_mut::<AppExit>() {
+    let mut hotbar = ctx.world.resources.remove::<HotbarState>();
+
+    view.screen_w = ctx.screen_w;
+    view.screen_h = ctx.screen_h;
+    view.mouse_pos = actions.mouse_screen;
+    let pan_speed = 540.0 * ctx.dt / view.zoom;
+    view.cam_x += actions.pan_x * pan_speed;
+    view.cam_y += actions.pan_y * pan_speed;
+    if actions.zoom_wheel.abs() > 1e-4 {
+        let factor = (1.0 + (actions.zoom_wheel * 0.1).clamp(-0.25, 0.25)).max(0.5);
+        view.zoom = (view.zoom * factor).clamp(0.55, 2.2);
+    }
+    if let Some(index) = actions.select {
+        if let Some(state) = hotbar.as_mut() {
+            if index < state.items.len() {
+                state.selected = index;
+            }
+        }
+    }
+    if actions.rotate {
+        view.place_dir = view.place_dir.cw();
+    }
+    if actions.recenter {
+        view.cam_x = 3.0 * TILE;
+        view.cam_y = 1.8 * TILE;
+        view.zoom = 1.0;
+    }
+    if actions.exit {
+        view.exit_requested = true;
+        if let Some(exit) = ctx.world.resources.get_mut::<AppExit>() {
             exit.request();
         }
     }
-    world.resources.insert(app);
+
+    ctx.world.resources.insert(view);
+    if let Some(state) = hotbar {
+        ctx.world.resources.insert(state);
+    }
+}
+
+fn factorio_intent(ctx: &mut SystemContext<'_>) {
+    let actions = ctx
+        .world
+        .resources
+        .get::<InputActions>()
+        .cloned()
+        .unwrap_or_default();
+    let Some(view) = ctx.world.resources.get::<ViewState>() else {
+        return;
+    };
+    let Some(hotbar) = ctx.world.resources.get::<HotbarState>() else {
+        return;
+    };
+    let selected = hotbar.items.get(hotbar.selected).cloned();
+    let sim_belt_speed = ctx.world.resources.get::<SimulationState>().map(|state| {
+        selected
+            .as_ref()
+            .map(|entry| state.sim.belt_speed_for(&entry.entity) > 0.0)
+            .unwrap_or(false)
+    });
+    let (mx, my) = view.mouse_pos;
+    let tile = view.screen_to_world_tile(mx, my);
+    let mut pending = Vec::new();
+    if let (Some(entry), Some(is_belt)) = (selected, sim_belt_speed) {
+        if actions.mouse_left_pressed || (is_belt && actions.mouse_left_down) {
+            pending.push(PlacementIntent::Place {
+                entity: entry.entity,
+                tile,
+                dir: view.place_dir,
+            });
+        }
+    }
+    if actions.mouse_right_down {
+        pending.push(PlacementIntent::Remove { tile });
+    }
+    if pending.is_empty() {
+        return;
+    }
+    let mut queue = ctx
+        .world
+        .resources
+        .remove::<PlacementQueue>()
+        .unwrap_or_default();
+    queue.intents.extend(pending);
+    ctx.world.resources.insert(queue);
+}
+
+fn factorio_authority(ctx: &mut SystemContext<'_>) {
+    let actions = ctx
+        .world
+        .resources
+        .get::<InputActions>()
+        .cloned()
+        .unwrap_or_default();
+    let Some(mut state) = ctx.world.resources.remove::<SimulationState>() else {
+        return;
+    };
+    let mut pause_changed = false;
+    if actions.toggle_pause {
+        state.paused = !state.paused;
+        pause_changed = true;
+    }
+    let mut queue = ctx
+        .world
+        .resources
+        .remove::<PlacementQueue>()
+        .unwrap_or_default();
+    for intent in queue.intents.drain(..) {
+        match intent {
+            PlacementIntent::Place { entity, tile, dir } => {
+                state.placement_intents += 1;
+                if state.sim.place_at_tile(&entity, tile.0, tile.1, dir) {
+                    state.placement_commits += 1;
+                } else {
+                    state.placement_rejections += 1;
+                }
+            }
+            PlacementIntent::Remove { tile } => {
+                state.sim.remove_at_tile(tile.0, tile.1);
+            }
+        }
+    }
+    if !state.paused && !pause_changed {
+        state.sim.tick();
+        state.committed_steps += 1;
+    }
+    ctx.world.resources.insert(queue);
+    ctx.world.resources.insert(state);
+}
+
+/// 渲染上下文：只借出世界只读视图与表现缓存，不拥有或替换世界权威。
+pub struct RenderCtx<'a> {
+    pub sim: &'a FactorySim,
+    pub paused: bool,
+    pub registry: &'a PrototypeRegistry,
+    pub catalog: &'a SpriteCatalog,
+    pub textures: &'a mut TextureCache,
+    pub view: &'a ViewState,
+    pub hotbar: &'a HotbarState,
+    pub hotbar_icons: &'a mut Vec<PathBuf>,
+    pub hotbar_tex: &'a mut Vec<Option<TextureId>>,
+}
+
+impl<'a> RenderCtx<'a> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        sim: &'a FactorySim,
+        paused: bool,
+        registry: &'a PrototypeRegistry,
+        catalog: &'a SpriteCatalog,
+        textures: &'a mut TextureCache,
+        view: &'a ViewState,
+        hotbar: &'a HotbarState,
+        hotbar_icons: &'a mut Vec<PathBuf>,
+        hotbar_tex: &'a mut Vec<Option<TextureId>>,
+    ) -> Self {
+        Self {
+            sim,
+            paused,
+            registry,
+            catalog,
+            textures,
+            view,
+            hotbar,
+            hotbar_icons,
+            hotbar_tex,
+        }
+    }
+}
+
+impl Deref for RenderCtx<'_> {
+    type Target = ViewState;
+
+    fn deref(&self) -> &Self::Target {
+        self.view
+    }
 }
 
 fn factorio_draw(world: &mut World, _frame: &RenderFrame2d, draw: &mut DrawList) {
-    let Some(mut app) = world.resources.remove::<FactorioApp>() else {
+    let Some(mut presentation) = world.resources.remove::<PresentationState>() else {
         return;
     };
-    app.draw_world(draw);
+    let (sim, registry, view, hotbar) = (
+        world.resources.get::<SimulationState>(),
+        world.resources.get::<RegistryState>(),
+        world.resources.get::<ViewState>(),
+        world.resources.get::<HotbarState>(),
+    );
+    let (Some(sim), Some(registry), Some(view), Some(hotbar)) = (sim, registry, view, hotbar) else {
+        world.resources.insert(presentation);
+        return;
+    };
+    let PresentationState {
+        catalog,
+        textures,
+        hotbar_icons,
+        hotbar_tex,
+    } = &mut presentation;
+    let mut ctx = RenderCtx::new(
+        &sim.sim,
+        sim.paused,
+        &registry.registry,
+        catalog,
+        textures,
+        view,
+        hotbar,
+        hotbar_icons,
+        hotbar_tex,
+    );
+    ctx.draw_world(draw);
     let mut ui_batch = UiRenderBatch::new();
-    app.draw_ui(&mut ui_batch);
+    ctx.draw_ui(&mut ui_batch);
+    drop(ctx);
+    world.resources.insert(presentation);
     world.resources.insert(UiBuffer2d { batch: Some(ui_batch) });
-    world.resources.insert(app);
 }
