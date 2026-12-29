@@ -75,6 +75,8 @@ export interface FactorioHostBindings {
     extract(path: string, out: string, only: string[]): string;
     /** 产品级 Headless 用例（FA-H01–FA-H12）：返回 `factorio.headless.report/v1` JSON。 */
     headless(caseId: string, seed: number, installRoot?: string): string;
+    /** 渲染验收用例（FA-R01–FA-R11）：写出 PNG/报告并返回 `factorio.render.report/v1` JSON。 */
+    render(caseId: string, installRoot: string | undefined, outDir: string): string;
 }
 
 interface RawAddonHost {
@@ -87,6 +89,7 @@ interface RawAddonHost {
     unpack(path: string, out: string, only: string[]): string;
     extract(path: string, out: string, only: string[]): string;
     headless(caseId: string, seed: number, installRoot?: string): string;
+    render(caseId: string, installRoot: string | undefined, outDir: string): string;
 }
 
 interface FactorioAddon {
@@ -133,6 +136,8 @@ function bindHost(host: RawAddonHost): FactorioHostBindings {
         extract: (path, out, only) => host.extract(path, out, only),
         headless: (caseId, seed, installRoot) =>
             host.headless(caseId, seed, installRoot),
+        render: (caseId, installRoot, outDir) =>
+            host.render(caseId, installRoot, outDir),
     };
 }
 

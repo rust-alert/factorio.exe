@@ -60,6 +60,7 @@ pub struct RegistryState {
 }
 
 /// 视图与交互状态；不含世界权威数据。
+#[derive(Clone)]
 pub struct ViewState {
     pub place_dir: Dir,
     pub cam_x: f32,

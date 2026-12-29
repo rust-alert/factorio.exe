@@ -11,6 +11,7 @@
 mod app;
 mod assets;
 mod capability;
+mod capture;
 mod export;
 mod install;
 mod render;
@@ -30,6 +31,10 @@ pub use crate::app::{
 };
 pub use crate::capability::{
     CapabilityCatalog, CapabilityCounts, CapabilityRecord, CapabilityState, PlaceableItem,
+};
+pub use crate::capture::{
+    PixelRect, RENDER_PACKET_SCHEMA, RenderPacket, RenderQuad, RenderTexQuad, RenderTexture,
+    RenderText, prepare_render_frame,
 };
 pub use crate::export::{extract_content, unpack_content};
 pub use crate::install::{

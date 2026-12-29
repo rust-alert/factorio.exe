@@ -171,6 +171,22 @@ impl FactorioJsHost {
             only,
         )
     }
+
+    /// 渲染验收用例（FA-R01–FA-R11）：写出基准/当前/差异/放大 PNG 与报告 JSON，返回报告 JSON。
+    pub fn render(
+        &self,
+        case_id: &str,
+        install_root: Option<&str>,
+        out_dir: &str,
+    ) -> Result<String, String> {
+        let report = fa_render::run_render_case(
+            case_id,
+            install_root.map(PathBuf::from).as_deref(),
+            PathBuf::from(out_dir).as_path(),
+        )
+        .map_err(|e| e.to_string())?;
+        serde_json::to_string(&report).map_err(|e| format!("RENDER_REPORT_ENCODE: {e}"))
+    }
 }
 
 #[cfg(test)]

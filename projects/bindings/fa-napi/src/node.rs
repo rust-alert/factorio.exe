@@ -124,6 +124,19 @@ impl JsFactorioHost {
     fn extract(&self, path: String, out: String, only: Vec<String>) -> Result<String> {
         self.inner.extract(&path, &out, &only).map_err(Error::new)
     }
+
+    /// 渲染验收用例（FA-R01–FA-R11）：返回 `factorio.render.report/v1` JSON 字符串。
+    #[method]
+    fn render(
+        &self,
+        case_id: String,
+        install_root: Option<String>,
+        out_dir: String,
+    ) -> Result<String> {
+        self.inner
+            .render(&case_id, install_root.as_deref(), &out_dir)
+            .map_err(Error::new)
+    }
 }
 
 register_module![; JsFactorioHost];

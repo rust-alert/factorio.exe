@@ -5,6 +5,7 @@
  *   factorio validate --path <Factorio 安装根>
  *   factorio emulate  --path <Factorio 安装根>
  *   factorio unpack   --path <安装根> --out <目录> [--only <子串>]
+ *   factorio render   --case <FA-R01..FA-R11> --out <目录> [--path <安装根>]
  *   factorio extract  --path <安装根> --out <目录> [--only <子串>]
  *
  * 窗口只由 emulate 打开。unpack / extract 不把文件写进本仓库。
@@ -17,6 +18,7 @@ function usage(): never {
     console.error(`用法：
   factorio validate --path <Factorio 安装根>
   factorio headless --case <FA-H01..FA-H12> [--seed N] [--path <安装根>] [--report <文件>]
+  factorio render   --case <FA-R01..FA-R11> --out <目录> [--path <安装根>]
   factorio emulate  --path <Factorio 安装根>
   factorio unpack   --path <安装根> --out <目录> [--only <子串>]
   factorio extract  --path <安装根> --out <目录> [--only <子串>]
@@ -155,10 +157,64 @@ function runHeadless(argv: string[]) {
     }
 }
 
+function runRender(argv: string[]) {
+    let caseId: string | undefined;
+    let installRoot: string | undefined;
+    let outDir: string | undefined;
+    for (let i = 0; i < argv.length; i++) {
+        const a = argv[i];
+        if (a === "--case") {
+            caseId = takeValue(argv, ++i, a);
+            continue;
+        }
+        if (a.startsWith("--case=")) {
+            caseId = a.slice("--case=".length);
+            continue;
+        }
+        if (a === "--path" || a === "-p") {
+            installRoot = takeValue(argv, ++i, a);
+            continue;
+        }
+        if (a.startsWith("--path=")) {
+            installRoot = a.slice("--path=".length);
+            continue;
+        }
+        if (a === "--out" || a === "-o") {
+            outDir = takeValue(argv, ++i, a);
+            continue;
+        }
+        if (a.startsWith("--out=")) {
+            outDir = a.slice("--out=".length);
+            continue;
+        }
+        console.error(`未知参数：${a}`);
+        usage();
+    }
+    if (!caseId || !caseId.trim()) {
+        console.error("缺少 --case（如 FA-R01）。");
+        usage();
+    }
+    if (!outDir || !outDir.trim()) {
+        console.error("缺少 --out（渲染验收产物目录）。");
+        usage();
+    }
+    const host = loadFactorio();
+    const json = host.render(caseId.trim(), installRoot?.trim(), outDir.trim());
+    console.log(json);
+    const report = JSON.parse(json) as { status?: string };
+    if (report.status !== "passed") {
+        process.exitCode = 1;
+    }
+}
+
 function main() {
     const [command, ...rest] = process.argv.slice(2);
     if (command === "headless") {
         runHeadless(rest);
+        return;
+    }
+    if (command === "render") {
+        runRender(rest);
         return;
     }
     if (

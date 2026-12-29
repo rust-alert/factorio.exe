@@ -1,0 +1,18 @@
+[package]
+name = "fa-render"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+publish = false
+
+[dependencies]
+fa-core = { workspace = true }
+fa-game = { workspace = true }
+fa-headless = { workspace = true }
+fa-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+spark-png = { workspace = true }
+wgpu = { workspace = true }
+pollster = { workspace = true }
+bytemuck = { workspace = true }

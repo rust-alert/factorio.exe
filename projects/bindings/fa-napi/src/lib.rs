@@ -8,6 +8,8 @@
 //! factorio emulate --path <Factorio 安装目录>
 //! factorio unpack --path <安装根> --out <目录>
 //! factorio extract --path <安装根> --out <目录>
+//! factorio headless --case <FA-H01..FA-H12>
+//! factorio render --case <FA-R01..FA-R11> --out <目录>
 //! ```
 
 mod host;

@@ -97,6 +97,21 @@ impl HeadlessSession {
         serde_json::to_string(state).map_err(|e| format!("checkpoint_encode: {e}"))
     }
 
+    /// 通过产品正式渲染准备入口生成一帧逻辑画面（不创建窗口/GPU）。
+    pub fn render_packet(
+        &mut self,
+        logical_width: f32,
+        logical_height: f32,
+        dpi_scale: f32,
+    ) -> Result<fa_game::RenderPacket, String> {
+        fa_game::prepare_render_frame(
+            &mut self.host.runtime,
+            logical_width,
+            logical_height,
+            dpi_scale,
+        )
+    }
+
     pub fn install_root(&self) -> &Path {
         &self.install_root
     }
